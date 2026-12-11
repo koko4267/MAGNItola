@@ -122,11 +122,11 @@ async function scanAndLoadLibrary(folder) {
   }
   try {
     const tracks = await api.scanLibrary(folder);
-    if (pendingScan !== scan) return;
+    if (pendingScan !== scan || !Array.isArray(tracks)) return;
     const previousPath = libraryTracks[selectedIndex]?.filePath;
     libraryTracks = [...scan.added.values()]
       .reverse()
-      .concat((tracks || []).filter((track) => !scan.added.has(track.filePath.toLowerCase())));
+      .concat(tracks.filter((track) => !scan.added.has(track.filePath.toLowerCase())));
     selectedIndex = Math.max(
       0,
       libraryTracks.findIndex((track) => track.filePath === previousPath)
@@ -357,6 +357,7 @@ function playTrack(track, rememberPrevious = true) {
     if (playerLargeArtPlaceholder) playerLargeArtPlaceholder.style.display = 'flex';
   }
 
+  window.electronAPI?.setPlayingTrack?.(track.filePath);
   audio.src = getMediaUrl(track.filePath);
   startPlayback();
   if (playerSeekInput) {

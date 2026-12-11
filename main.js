@@ -2,6 +2,7 @@ const { app, BrowserWindow, shell, ipcMain, dialog, protocol, session, clipboard
 const path = require('path');
 const os = require('os');
 const { scanLibrary, readTrackCover } = require('./library.cjs');
+const { isSoundCloudApiUrl } = require('./js/soundcloud-origin.js');
 const { checkTrackFile, saveTrackFile } = require('./track-files.cjs');
 const fs = require('fs');
 const { Readable } = require('stream');
@@ -84,6 +85,9 @@ const appPageUrl = pathToFileURL(path.join(__dirname, 'index.html')).href;
 const synclineUrl = 'https://sync-line.pages.dev/';
 const selectedDirectories = new Map();
 const mediaFiles = new Map();
+let libraryFolder = null;
+let activeScan = null;
+let playingMedia = null;
 
 async function authorizeDirectory(directory) {
   const resolved = path.resolve(directory);
@@ -100,7 +104,7 @@ function isWithinDirectory(directory, filePath) {
 }
 
 async function getAuthorizedMediaPath(filePath) {
-  const root = mediaFiles.get(filePath);
+  const root = mediaFiles.get(filePath) ?? (playingMedia?.filePath === filePath ? playingMedia.root : null);
   if (!root) return null;
   const canonical = await fs.promises.realpath(filePath);
   return isWithinDirectory(root, canonical) ? canonical : null;
@@ -242,6 +246,13 @@ function configureAppSession() {
   });
   appSession.setPermissionCheckHandler(() => false);
 
+  // Check each outgoing hop, including redirects and URLs supplied by HLS manifests.
+  appSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, ({ url }, callback) => {
+    const endpoint = new URL(url);
+    const hasApiParameters = endpoint.searchParams.has('client_id') || endpoint.searchParams.has('track_authorization');
+    callback({ cancel: hasApiParameters && !isSoundCloudApiUrl(endpoint) });
+  });
+
   appSession.webRequest.onBeforeSendHeaders(
     {
       urls: [
@@ -372,7 +383,10 @@ function registerIpcHandlers() {
       const { directory, root, resolved } = await resolveTargetDirectory(payload.folder, payload.subFolder);
       const result = await saveTrackFile(directory, payload);
       const filePath = path.join(resolved, path.relative(root, result.filePath));
-      mediaFiles.set(filePath, root);
+      if (!libraryFolder || resolved.toLowerCase() === libraryFolder) {
+        mediaFiles.set(filePath, root);
+        activeScan?.saved.add(filePath);
+      }
       return { ...result, filePath };
     } catch (err) {
       console.error('[save-track]', err);
@@ -381,21 +395,40 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('scan-library', async (event, folder) => {
-    if (!isTrustedSender(event)) return [];
-    if (typeof folder !== 'string' || !folder.trim() || folder.includes('\0')) return [];
+    if (!isTrustedSender(event)) return null;
+    if (typeof folder !== 'string' || !folder.trim() || folder.includes('\0')) return null;
 
     const resolvedFolder = path.resolve(folder);
     const root = selectedDirectories.get(resolvedFolder);
-    if (!root) return [];
+    if (!root) return null;
+    activeScan?.controller.abort();
+    const scan = { controller: new AbortController(), saved: new Set() };
+    activeScan = scan;
+    const { signal } = scan.controller;
+    if (libraryFolder !== resolvedFolder.toLowerCase()) {
+      libraryFolder = resolvedFolder.toLowerCase();
+      mediaFiles.clear();
+    }
     try {
-      if ((await fs.promises.realpath(resolvedFolder)) !== root) return [];
-      const tracks = await scanLibrary(resolvedFolder);
+      if ((await fs.promises.realpath(resolvedFolder)) !== root) return null;
+      const tracks = await scanLibrary(resolvedFolder, signal);
+      signal.throwIfAborted();
+      mediaFiles.clear();
       for (const track of tracks) mediaFiles.set(track.filePath, root);
+      for (const filePath of scan.saved) mediaFiles.set(filePath, root);
       return tracks;
     } catch (err) {
-      console.error('[scan-library]', err);
-      return [];
+      if (!signal.aborted) console.error('[scan-library]', err);
+      return null;
+    } finally {
+      if (activeScan === scan) activeScan = null;
     }
+  });
+
+  ipcMain.on('set-playing-track', (event, filePath) => {
+    if (!isTrustedSender(event) || typeof filePath !== 'string' || playingMedia?.filePath === filePath) return;
+    const root = mediaFiles.get(filePath);
+    playingMedia = root ? { filePath, root } : null;
   });
 
   ipcMain.handle('read-track-cover', async (event, filePath) => {

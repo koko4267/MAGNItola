@@ -66,6 +66,8 @@ function renderer(scripts, overrides = {}) {
   });
   context.window = context;
   for (const script of scripts) {
+    if (script === 'soundcloud')
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/soundcloud-origin.js'), 'utf8'), context);
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js', script + '.js'), 'utf8'), context);
   }
   return context;
@@ -84,7 +86,9 @@ function trackFixture(mimeType = 'audio/mpeg') {
     title: 'Test',
     permalink_url: 'https://soundcloud.com/artist/test',
     media: {
-      transcodings: [{ url: 'https://fixture/stream', format: { protocol: 'progressive', mime_type: mimeType } }]
+      transcodings: [
+        { url: 'https://api-v2.soundcloud.com/stream', format: { protocol: 'progressive', mime_type: mimeType } }
+      ]
     }
   };
 }
@@ -96,6 +100,56 @@ function mockAudioDownload(audio, overrides) {
     ...overrides
   });
 }
+
+test('only trusted HTTPS API origins receive SoundCloud parameters, including after a 401', async () => {
+  const requests = [];
+  const signal = new AbortController().signal;
+  const app = renderer(['config', 'utils', 'soundcloud'], {
+    localStorage: { getItem: () => 'current', setItem() {} },
+    electronAPI: { refreshSoundCloudClientId: async () => 'fresh' },
+    fetch: async (url, options) => {
+      const endpoint = new URL(url);
+      requests.push([
+        endpoint.origin,
+        endpoint.searchParams.get('client_id'),
+        endpoint.searchParams.get('track_authorization')
+      ]);
+      assert.equal(options.referrerPolicy, 'no-referrer');
+      return new Response(null, { status: requests.length === 1 ? 401 : 200 });
+    }
+  });
+  for (const endpoint of [
+    'https://cdn.sndcdn.com/track',
+    'https://api.soundcloud.com.example.org/track',
+    'http://api-v2.soundcloud.com/track',
+    'https://api.soundcloud.com:9443/track',
+    'https://name@api.soundcloud.com/track'
+  ]) {
+    await assert.rejects(app.requestSoundCloud(endpoint, signal, 'test-token'), /invalidApiEndpoint/);
+  }
+  assert.equal(requests.length, 0);
+  await app.requestSoundCloud('https://api-v2.soundcloud.com/track', signal, 'test-token');
+  await app.requestSoundCloud('https://api.soundcloud.com/track', signal);
+  assert.deepEqual(requests, [
+    ['https://api-v2.soundcloud.com', 'current', 'test-token'],
+    ['https://api-v2.soundcloud.com', 'fresh', 'test-token'],
+    ['https://api.soundcloud.com', 'current', null]
+  ]);
+});
+
+test('every literal renderer element ID exists in the shipped markup and IDs are unique', () => {
+  const root = path.join(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const ids = Array.from(html.matchAll(/\sid="([^"]+)"/g), (match) => match[1]);
+  const known = new Set(ids);
+  assert.equal(ids.length, known.size);
+  for (const [, script] of html.matchAll(/<script src="([^"]+)"/g)) {
+    const source = fs.readFileSync(path.join(root, script), 'utf8');
+    for (const [, id] of source.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)) {
+      assert.ok(known.has(id), script + ' requires #' + id);
+    }
+  }
+});
 
 test('a refreshed SoundCloud client ID is reused by later playlist requests', async () => {
   const track = trackFixture();
@@ -297,6 +351,67 @@ test('Stop releases the queue before a native decode finishes', async () => {
   await cancelled;
 });
 
+test('decode failure tries the next transcoding or HLS rendition and preserves the last decode error', async () => {
+  for (const scenario of ['next source', 'next rendition', 'all invalid']) {
+    const track = trackFixture();
+    const hls = scenario === 'next rendition';
+    const bodies = {
+      first: Uint8Array.of(1),
+      second: scenario === 'all invalid' ? Uint8Array.of(2) : mp3Frames(),
+      master: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2\na\n#EXT-X-STREAM-INF:BANDWIDTH=1\nb',
+      a: '#EXTM3U\nfirst',
+      b: '#EXTM3U\nsecond'
+    };
+    track.media.transcodings = (hls ? ['master'] : ['first', 'second']).map((name) => ({
+      url: 'https://api-v2.soundcloud.com/info/' + name,
+      format: { protocol: hls ? 'hls' : 'progressive' }
+    }));
+    const reads = [];
+    const saves = [];
+    const updates = [];
+    let contextsClosed = 0;
+    const app = mockAudioDownload(null, {
+      fetch: async (input) => {
+        const pathname = new URL(input).pathname;
+        if (pathname.startsWith('/info/')) return Response.json({ url: 'https://fixture/' + pathname.slice(6) });
+        const name = pathname.slice(1);
+        reads.push(name);
+        return new Response(bodies[name]);
+      },
+      AudioContext: class {
+        async decodeAudioData(bytes) {
+          throw new Error('Invalid audio ' + new Uint8Array(bytes)[0]);
+        }
+        async close() {
+          contextsClosed++;
+        }
+      },
+      electronAPI: {
+        saveTrack: async ({ buffer }) => {
+          saves.push(buffer);
+          return { success: true, filePath: 'out/test.mp3' };
+        }
+      },
+      addTrackToPlayer() {}
+    });
+    const result = await app.downloadTrack(track, 1, 1, null, {}, 'out', new AbortController().signal, (u) =>
+      updates.push(u)
+    );
+    assert.deepEqual(reads, hls ? ['master', 'a', 'first', 'b', 'second'] : ['first', 'second']);
+    assert.equal(result, scenario !== 'all invalid');
+    if (result) {
+      assert.equal(contextsClosed, 1);
+      assert.equal(saves.length, 1);
+      assert.deepEqual(saves[0].subarray(-mp3Frames().length), mp3Frames());
+      assert.equal(updates.at(-1).status, 'done');
+    } else {
+      assert.equal(contextsClosed, 2);
+      assert.equal(saves.length, 0);
+      assert.equal(updates.at(-1).reason, 'Invalid audio 2');
+    }
+  }
+});
+
 test('AAC with and without ID3 is decoded and encoded to MP3 at 192 kbps', async () => {
   const adts = Uint8Array.of(0xff, 0xf1, 0x50, 0x80, 0, 0xff, 0xfc, 0);
   const tag = renderer(['id3']).createId3v23Tag('AAC title', 'Artist');
@@ -370,6 +485,27 @@ test('a 503 from the second likes page prevents downloading a partial queue and 
   assert.equal(app.document.getElementById('inputError').textContent, app.L.likesPageFailed);
   assert.ok(app.L.likesPageFailed);
   assert.equal(app.isDownloading(), false);
+});
+
+test('likes pagination uses the current client ID and preserves the cursor from next_href', async () => {
+  const requests = [];
+  const app = renderer(['config', 'utils', 'soundcloud'], {
+    localStorage: { getItem: () => 'current' },
+    fetch: async (input) => {
+      const url = new URL(input);
+      requests.push([url.pathname, url.searchParams.getAll('client_id'), url.searchParams.get('cursor')]);
+      if (url.pathname === '/resolve') return Response.json({ kind: 'user', id: 1 });
+      if (url.searchParams.has('cursor')) return Response.json({ collection: [{ track: trackFixture() }] });
+      return Response.json({ collection: [], next_href: '?cursor=a%2Bb&client_id=old' });
+    }
+  });
+  const result = await app.resolveSoundCloudUrl('https://soundcloud.com/artist/likes', new AbortController().signal);
+  assert.equal(result.tracks.length, 1);
+  assert.deepEqual(requests, [
+    ['/resolve', ['current'], null],
+    ['/users/1/likes', ['current'], null],
+    ['/users/1/likes', ['current'], 'a+b']
+  ]);
 });
 
 test('likes pagination stops on a repeated page even if its query parameters are reordered', async () => {
@@ -466,6 +602,31 @@ test('abort interrupts retry backoff', async () => {
   assert.equal(calls, 1);
 });
 
+test('encoding transfers PCM to the worker once for mono and once per stereo channel', async () => {
+  for (const channels of [1, 2]) {
+    const pcm = Array.from({ length: channels }, (_, index) => Float32Array.of(index + 0.5));
+    const app = renderer(['download-track'], {
+      Worker: class {
+        postMessage(message, transfer) {
+          assert.equal(transfer.length, channels);
+          const copy = structuredClone(message, { transfer });
+          assert.equal(copy.leftChannel[0], 0.5);
+          assert.equal(copy.rightChannel[0], channels === 1 ? 0.5 : 1.5);
+          this.onmessage({ data: { type: 'done', buffer: Uint8Array.of(1) } });
+        }
+        terminate() {}
+      }
+    });
+    await app.encodeAudioBufferWithWorker(
+      { numberOfChannels: channels, sampleRate: 44100, getChannelData: (index) => pcm[index] },
+      192,
+      null,
+      new AbortController().signal
+    );
+    assert.ok(pcm.every((channel) => channel.byteLength === 0));
+  }
+});
+
 test('stopping an encode terminates its worker and settles the promise', async () => {
   let terminated = 0;
   const app = renderer(['download-track'], {
@@ -511,6 +672,48 @@ test('newest folder wins and a save during its scan survives exactly once', asyn
     Array.from(vm.runInContext('libraryTracks', app), (track) => track.filePath),
     ['B/new', 'B/old']
   );
+});
+
+test('a failed rescan retains current tracks while a successful empty scan clears them', async () => {
+  let result = [{ filePath: 'A/song' }];
+  const app = renderer(['player'], {
+    document: { getElementById: () => null },
+    electronAPI: { scanLibrary: async () => result }
+  });
+  const paths = () => Array.from(vm.runInContext('libraryTracks', app), (track) => track.filePath);
+  await app.scanAndLoadLibrary('A');
+  result = null;
+  await app.scanAndLoadLibrary('A');
+  assert.deepEqual(paths(), ['A/song']);
+  result = [];
+  await app.scanAndLoadLibrary('A');
+  assert.deepEqual(paths(), []);
+});
+
+test('scan rejects a missing root, skips unreadable subfolders, and stops opening files after abort', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'magnitola-scan-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  await assert.rejects(scanLibrary(path.join(dir, 'missing')), { code: 'ENOENT' });
+  const denied = path.join(dir, 'denied');
+  fs.mkdirSync(denied);
+  const readdir = fs.promises.readdir;
+  t.mock.method(fs.promises, 'readdir', async (folder, options) => {
+    if (folder === denied) throw Object.assign(new Error(), { code: 'EACCES' });
+    return readdir(folder, options);
+  });
+  for (let i = 0; i < 16; i++) fs.writeFileSync(path.join(dir, i + '.mp3'), '');
+  assert.equal((await scanLibrary(dir)).length, 16);
+
+  const controller = new AbortController();
+  const open = fs.promises.open;
+  let opened = 0;
+  t.mock.method(fs.promises, 'open', async (...args) => {
+    opened++;
+    controller.abort();
+    return open(...args);
+  });
+  await assert.rejects(scanLibrary(dir, controller.signal), { name: 'AbortError' });
+  assert.equal(opened, 1);
 });
 
 test('a short ID3 tag never inherits APIC or title bytes from the preceding file', async (t) => {
@@ -730,6 +933,27 @@ test('concurrent saves preserve distinct SoundCloud tracks with the same filenam
   assert.equal(unique.fileName, fileName);
 });
 
+test('a verified standard collision name skips enumeration and a changed identity triggers a fresh search', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'magnitola-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const request = { fileName: 'Artist - Test.mp3', soundCloudId: 42 };
+  const tag = renderer(['id3']).createId3v23Tag('Test', 'Artist', null, { soundCloudId: 42 });
+  fs.writeFileSync(path.join(directory, request.fileName), 'foreign');
+  const standard = path.join(directory, 'Artist - Test [42].mp3');
+  fs.writeFileSync(standard, tag);
+  const list = t.mock.method(fs.promises, 'readdir');
+  assert.equal((await checkTrackFile(directory, request)).filePath, standard);
+  assert.equal(list.mock.callCount(), 0);
+
+  fs.writeFileSync(standard, 'different identity');
+  const numbered = path.join(directory, 'Artist - Test [42] (7).mp3');
+  fs.writeFileSync(numbered, tag);
+  const result = await checkTrackFile(directory, request);
+  assert.equal(result.exists, true);
+  assert.equal(result.filePath, numbered);
+  assert.equal(list.mock.callCount(), 1);
+});
+
 test('saving chooses another name if the intended file appears while writing', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'magnitola-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -746,6 +970,44 @@ test('saving chooses another name if the intended file appears while writing', a
   assert.equal(fs.readFileSync(originalPath, 'utf8'), 'another file');
   assert.ok(fs.readdirSync(directory).every((name) => name.endsWith('.mp3')));
 });
+
+for (const publication of ['link', 'copyFile']) {
+  test(publication + ' preserves racing files and reuses a matching track at publication', async (t) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'magnitola-test-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const fileName = 'Artist - Race.mp3';
+    const tag = renderer(['id3']).createId3v23Tag('Race', 'Artist', null, { soundCloudId: 42 });
+    const payload = { fileName, soundCloudId: 42, buffer: tag };
+    if (publication === 'copyFile') {
+      t.mock.method(fs.promises, 'link', async () => {
+        throw Object.assign(new Error(), { code: 'ENOTSUP' });
+      });
+    }
+    const publish = fs.promises[publication];
+    const occupied = new Map();
+    const existing = Buffer.concat([tag, Buffer.from('other copy')]);
+    t.mock.method(fs.promises, publication, async (source, destination, ...args) => {
+      if (path.basename(destination) === 'Other.mp3') {
+        await fs.promises.writeFile(destination, existing, { flag: 'wx' });
+      } else if (occupied.size < 2) {
+        const contents = 'foreign ' + occupied.size;
+        await fs.promises.writeFile(destination, contents, { flag: 'wx' });
+        occupied.set(destination, contents);
+      }
+      return publish(source, destination, ...args);
+    });
+    const saved = await saveTrackFile(directory, payload);
+    assert.equal(saved.exists, false);
+    assert.equal(saved.fileName, 'Artist - Race [42] (2).mp3');
+    assert.deepEqual(fs.readFileSync(saved.filePath), Buffer.from(tag));
+    for (const [file, contents] of occupied) assert.equal(fs.readFileSync(file, 'utf8'), contents);
+
+    const skipped = await saveTrackFile(directory, { ...payload, fileName: 'Other.mp3' });
+    assert.equal(skipped.exists, true);
+    assert.deepEqual(fs.readFileSync(skipped.filePath), existing);
+    assert.ok(fs.readdirSync(directory).every((name) => name.endsWith('.mp3')));
+  });
+}
 
 test('invalid links stay local, and the queue accepts a corrected private link', async () => {
   for (const lang of ['en', 'ru']) {
@@ -798,7 +1060,7 @@ test('stream fallback preserves retries, cancellation and the final failure reas
   for (const scenario of ['404', 'transport', 'empty', 'abort', 'exhausted', 'range', 'map-only']) {
     const track = trackFixture();
     const first = track.media.transcodings[0];
-    const second = { ...first, url: 'https://fixture/second' };
+    const second = { ...first, url: 'https://api-v2.soundcloud.com/second' };
     const ranged = scenario === 'range' || scenario === 'map-only';
     if (ranged) {
       first.format = { protocol: 'hls' };
@@ -867,6 +1129,68 @@ test('stream fallback preserves retries, cancellation and the final failure reas
       'map-only': [1, 0, 0]
     };
     assert.deepEqual(counts, expected[scenario], scenario);
+    assert.deepEqual(unexpected, []);
+  }
+});
+
+test('HLS reports DRM only when every available source and rendition is protected', async () => {
+  const protectedMedia = '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"\nprotected-segment';
+  const fairPlay = '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,KEYFORMAT="com.apple.streamingkeydelivery"\nprotected-segment';
+  const master = (...names) => '#EXTM3U\n' + names.map((name) => '#EXT-X-STREAM-INF:BANDWIDTH=8\n' + name).join('\n');
+  const bodies = {
+    protected: protectedMedia,
+    fairplay: fairPlay,
+    locked: master('protected', 'fairplay'),
+    mixed: master('error', 'protected'),
+    fallback: master('protected', 'clear'),
+    clear: '#EXTM3U\naudio',
+    audio: mp3Frames(),
+    empty: '#EXTM3U'
+  };
+  for (const [sources, expected] of [
+    [['protected'], 'drm'],
+    [['locked', 'declared'], 'drm'],
+    [['mixed'], 'fail'],
+    [['empty', 'protected'], 'fail'],
+    [['error', 'locked'], 'fail'],
+    [['protected', 'clear'], 'done'],
+    [['fallback'], 'done']
+  ]) {
+    const track = trackFixture();
+    track.media.transcodings = sources.map((name) => ({
+      url: 'https://api-v2.soundcloud.com/info/' + name,
+      format: { protocol: name === 'declared' ? 'cbc-encrypted-hls' : 'hls' }
+    }));
+    const updates = [];
+    const unexpected = [];
+    let saves = 0;
+    const app = mockAudioDownload(null, {
+      fetch: async (url) => {
+        const path = new URL(url).pathname;
+        if (path.startsWith('/info/')) return Response.json({ url: 'https://fixture/' + path.slice(6) });
+        const name = path.slice(1);
+        if (Object.hasOwn(bodies, name)) return new Response(bodies[name]);
+        if (name !== 'error') unexpected.push(name);
+        return new Response(null, { status: 404 });
+      },
+      electronAPI: {
+        saveTrack: async () => {
+          saves++;
+          return { success: true, filePath: 'out/test.mp3' };
+        }
+      },
+      addTrackToPlayer() {}
+    });
+    await app.downloadTrack(track, 1, 1, null, {}, 'out', new AbortController().signal, (update) =>
+      updates.push(update)
+    );
+    assert.equal(updates.at(-1).status, expected, sources.join(', '));
+    assert.equal(
+      updates.some((update) => update.stage === 'drmProtected'),
+      expected === 'drm'
+    );
+    if (sources.includes('error') || sources.includes('mixed')) assert.equal(updates.at(-1).reason, 'HTTP 404');
+    assert.equal(saves, Number(expected === 'done'));
     assert.deepEqual(unexpected, []);
   }
 });

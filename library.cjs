@@ -125,9 +125,11 @@ async function readTrackCover(filePath) {
   return null;
 }
 
-async function collectMediaFiles(dir, supported, results, depth = 0) {
+async function collectMediaFiles(dir, supported, results, signal, depth = 0) {
+  signal?.throwIfAborted();
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
+    signal?.throwIfAborted();
     for (const entry of entries) {
       if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
@@ -144,10 +146,13 @@ async function collectMediaFiles(dir, supported, results, depth = 0) {
         ) {
           continue;
         }
-        await collectMediaFiles(path.join(dir, entry.name), supported, results, depth + 1);
+        await collectMediaFiles(path.join(dir, entry.name), supported, results, signal, depth + 1);
       }
     }
-  } catch {}
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (depth === 0) throw error;
+  }
 }
 
 async function readMetadata(fullPath, buffer) {
@@ -177,20 +182,21 @@ async function readMetadata(fullPath, buffer) {
   };
 }
 
-async function scanLibrary(folder) {
+async function scanLibrary(folder, signal) {
   const supported = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac', '.opus']);
   const files = [];
-  await collectMediaFiles(folder, supported, files);
+  await collectMediaFiles(folder, supported, files, signal);
   const tracks = new Array(files.length);
   let next = 0;
   async function worker() {
     const buffer = Buffer.alloc(ID3_PREFIX_BYTES);
-    while (next < files.length) {
+    while (next < files.length && !signal?.aborted) {
       const index = next++;
       tracks[index] = await readMetadata(files[index], buffer);
     }
   }
   await Promise.all(Array.from({ length: Math.min(8, files.length) }, worker));
+  signal?.throwIfAborted();
   return tracks;
 }
 

@@ -27,14 +27,20 @@ function encodeAudioBufferWithWorker(audioBuffer, bitrate, onProgress, signal) {
     try {
       const channels = audioBuffer.numberOfChannels;
       const leftChannel = audioBuffer.getChannelData(0);
-      worker.postMessage({
+      const rightChannel = channels > 1 ? audioBuffer.getChannelData(1) : leftChannel;
+      const message = {
         type: 'encode',
         bitrate,
         channels,
         sampleRate: audioBuffer.sampleRate,
         leftChannel,
-        rightChannel: channels > 1 ? audioBuffer.getChannelData(1) : leftChannel
-      });
+        rightChannel
+      };
+      // The decoded PCM belongs to this one encode. Transfer each backing store once.
+      worker.postMessage(
+        message,
+        leftChannel.buffer === rightChannel.buffer ? [leftChannel.buffer] : [leftChannel.buffer, rightChannel.buffer]
+      );
     } catch (error) {
       cleanup();
       reject(error);
@@ -132,44 +138,60 @@ async function downloadProgressiveAudio(url, request, signal, progressScale, rep
   return joinAudioChunks(chunks, receivedBytes);
 }
 
-async function downloadHlsAudio(url, request, signal, report) {
+const DRM_PROTECTED = Symbol('DRM-protected HLS');
+
+async function downloadHlsAudio(url, request, signal, report, prepare = (bytes) => bytes) {
   const response = await request(url);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   url = response.url || url;
   const playlist = await response.text();
-  if (!/^#EXT-X-STREAM-INF:/m.test(playlist)) return downloadHlsMedia(playlist, url, request, signal, report);
+  if (!/^#EXT-X-STREAM-INF:/m.test(playlist)) return downloadHlsMedia(playlist, url, request, signal, report, prepare);
 
   const lines = playlist.split('\n').map((line) => line.trim());
   let lastError;
+  let variants = 0;
+  let protectedVariants = 0;
   for (const [index, line] of lines.entries()) {
     if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
     const uri = lines[index + 1];
     if (!uri || uri.startsWith('#')) continue;
+    variants++;
     signal.throwIfAborted();
     try {
       const variantUrl = new URL(uri, url).href;
       const variant = await request(variantUrl);
       if (!variant.ok) throw new Error(`HTTP ${variant.status}`);
-      const audio = await downloadHlsMedia(await variant.text(), variant.url || variantUrl, request, signal, report);
-      if (audio?.length) return audio;
+      const audio = await downloadHlsMedia(
+        await variant.text(),
+        variant.url || variantUrl,
+        request,
+        signal,
+        report,
+        prepare
+      );
+      if (audio === DRM_PROTECTED) protectedVariants++;
+      else if (audio) return audio;
     } catch (error) {
       signal.throwIfAborted();
       lastError = error;
     }
   }
   if (lastError) throw lastError;
+  if (variants && protectedVariants === variants) return DRM_PROTECTED;
   return null;
 }
 
-async function downloadHlsMedia(playlist, url, request, signal, report) {
+async function downloadHlsMedia(playlist, url, request, signal, report, prepare) {
   if (/^#EXT-X-STREAM-INF:/m.test(playlist)) return null;
+  if (playlist.includes('METHOD=SAMPLE-AES') || playlist.includes('com.apple.streamingkeydelivery')) {
+    return DRM_PROTECTED;
+  }
   if (
     /^\s*#EXT-X-BYTERANGE:/m.test(playlist) ||
     /^\s*#EXT-X-MAP:(?:(?:"[^"\r\n]*"|[^",\r\n])*,\s*)*BYTERANGE=/m.test(playlist)
   ) {
     throw new Error('hlsByteRangeUnsupported');
   }
-  if (playlist.includes('METHOD=SAMPLE-AES') || playlist.includes('com.apple.streamingkeydelivery')) return null;
   const segmentUrls = playlist
     .split('\n')
     .map((line) => line.trim())
@@ -213,7 +235,35 @@ async function downloadHlsMedia(playlist, url, request, signal, report) {
   signal.throwIfAborted();
   if (segmentError) throw segmentError;
   if (initChunk) chunks.unshift(initChunk);
-  return joinAudioChunks(chunks, receivedBytes);
+  return receivedBytes ? prepare(joinAudioChunks(chunks, receivedBytes)) : null;
+}
+
+async function prepareTrackAudio(bytes, signal, report) {
+  signal.throwIfAborted();
+  if (!bytes?.length) return null;
+  const mp3 = getLayer3Audio(bytes);
+  if (mp3) return { mp3 };
+
+  report({ progress: 70, stage: 'encoding', speed: window.L.encodingMp3Badge });
+  const context = new (window.AudioContext || window.webkitAudioContext)();
+  const cancelled = Promise.withResolvers();
+  const cancel = () => cancelled.reject(signal.reason);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const input =
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const pcm = await Promise.race([context.decodeAudioData(input), cancelled.promise]);
+    return { pcm };
+  } catch (error) {
+    signal.throwIfAborted();
+    report({ stage: 'downloading', speed: '', progress: 0 });
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    context.close().catch(() => {});
+  }
 }
 
 async function downloadTrack(track, index, total, subFolder, setMeta, downloadFolder, signal, report) {
@@ -275,13 +325,7 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
     const isDrmProtocol = (protocol) => protocol === 'cbc-encrypted-hls' || protocol === 'ctr-encrypted-hls';
 
     const playable = transcodings.filter((stream) => !isDrmProtocol(stream.format?.protocol));
-    if (playable.length === 0) {
-      report({ progress: 0 });
-      report({ stage: 'drmProtected', speed: window.L.queueStatusDrm });
-      report({ size: window.L.naSize });
-      report({ status: 'drm' });
-      return false;
-    }
+    let protectedSources = transcodings.length - playable.length;
 
     function scoreStream({ format, preset }) {
       let score = 0;
@@ -293,19 +337,15 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
     }
     playable.sort((a, b) => scoreStream(b) - scoreStream(a));
 
-    let audioBuffer = null;
+    const prepare = (bytes) => prepareTrackAudio(bytes, signal, report);
+    let sourceAudio;
     let lastSourceError;
 
     for (const selected of playable) {
       signal.throwIfAborted();
 
       try {
-        const streamInfoUrl = new URL(selected.url);
-        if (track.track_authorization) {
-          streamInfoUrl.searchParams.set('track_authorization', track.track_authorization);
-        }
-
-        const streamResp = await window.requestSoundCloud(streamInfoUrl, signal);
+        const streamResp = await window.requestSoundCloud(selected.url, signal, track.track_authorization);
         if (!streamResp.ok) throw new Error(`HTTP ${streamResp.status}`);
 
         const streamJson = await streamResp.json();
@@ -316,19 +356,30 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
         const isHls = protocol === 'hls' || (protocol !== 'progressive' && audioCdnUrl.includes('.m3u8'));
         if (!isHls) {
           const isMp3 = protocol === 'progressive' && selected.format?.mime_type === 'audio/mpeg';
-          audioBuffer = await downloadProgressiveAudio(audioCdnUrl, request, signal, isMp3 ? 100 : 70, report);
+          const bytes = await downloadProgressiveAudio(audioCdnUrl, request, signal, isMp3 ? 100 : 70, report);
+          sourceAudio = await prepare(bytes);
         } else {
-          audioBuffer = await downloadHlsAudio(audioCdnUrl, request, signal, report);
+          sourceAudio = await downloadHlsAudio(audioCdnUrl, request, signal, report, prepare);
+          if (sourceAudio === DRM_PROTECTED) {
+            protectedSources++;
+            sourceAudio = null;
+            continue;
+          }
         }
+        if (sourceAudio) break;
       } catch (error) {
         signal.throwIfAborted();
         lastSourceError = error;
       }
-      if (audioBuffer?.length) break;
     }
 
     signal.throwIfAborted();
-    if (!audioBuffer?.length) {
+    if (!sourceAudio) {
+      if (protectedSources === transcodings.length) {
+        report({ progress: 0, stage: 'drmProtected', speed: window.L.queueStatusDrm, size: window.L.naSize });
+        report({ status: 'drm' });
+        return false;
+      }
       report({ status: 'fail', reason: lastSourceError?.message });
       return false;
     }
@@ -346,41 +397,16 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
       } catch {}
     }
 
-    let cleanMp3Audio = getLayer3Audio(audioBuffer);
-    if (cleanMp3Audio) {
-      report({ progress: 100 });
-    } else {
-      report({ progress: 70 });
-      report({ stage: 'encoding', speed: window.L.encodingMp3Badge });
-
-      const actx = new (window.AudioContext || window.webkitAudioContext)();
-      const cancelled = Promise.withResolvers();
-      const cancelDecode = () => cancelled.reject(signal.reason);
-      try {
-        signal.throwIfAborted();
-        const input =
-          audioBuffer.byteOffset === 0 && audioBuffer.byteLength === audioBuffer.buffer.byteLength
-            ? audioBuffer.buffer
-            : audioBuffer.buffer.slice(audioBuffer.byteOffset, audioBuffer.byteOffset + audioBuffer.byteLength);
-        const decoding = actx.decodeAudioData(input);
-        signal.addEventListener('abort', cancelDecode, { once: true });
-        const decodedPcm = await Promise.race([decoding, cancelled.promise]);
-        // Encode via Web Worker
-        cleanMp3Audio = await encodeAudioBufferWithWorker(
-          decodedPcm,
-          window.APP_CONFIG.DEFAULT_MP3_BITRATE || 192,
-          (ratio) => {
-            const combinedPct = 70 + ratio * 30;
-            report({ progress: combinedPct });
-          },
-          signal
-        );
-      } finally {
-        signal.removeEventListener('abort', cancelDecode);
-        if (actx && actx.close) actx.close().catch(() => {});
-      }
-      report({ progress: 100 });
+    let cleanMp3Audio = sourceAudio.mp3;
+    if (!cleanMp3Audio) {
+      cleanMp3Audio = await encodeAudioBufferWithWorker(
+        sourceAudio.pcm,
+        window.APP_CONFIG.DEFAULT_MP3_BITRATE || 192,
+        (ratio) => report({ progress: 70 + ratio * 30 }),
+        signal
+      );
     }
+    report({ progress: 100 });
 
     if (!cleanMp3Audio) {
       report({ status: 'fail' });

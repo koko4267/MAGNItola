@@ -40,6 +40,7 @@ window.LOCALES = {
     failed: 'Download failed',
     emptyUrlError: 'Error: No link provided.',
     invalidUrlError: 'Enter a SoundCloud profile, track, playlist, or album link.',
+    invalidApiEndpoint: 'Invalid SoundCloud API address.',
     hlsByteRangeUnsupported: 'HLS streams with byte ranges are unsupported.',
     noTracksFound: 'No tracks found for download.',
     trackPrefix: 'Track',
@@ -109,6 +110,7 @@ window.LOCALES = {
     failed: 'Ошибка скачивания',
     emptyUrlError: 'Ошибка: ссылка не указана.',
     invalidUrlError: 'Укажите ссылку на профиль, трек, плейлист или альбом в SoundCloud.',
+    invalidApiEndpoint: 'Некорректный адрес API SoundCloud.',
     hlsByteRangeUnsupported: 'Потоки HLS с диапазонами байтов не поддерживаются.',
     noTracksFound: 'Треки для скачивания не найдены.',
     trackPrefix: 'Трек',
@@ -203,9 +205,7 @@ function setLanguage(lang) {
   if (queueHeaderTitle) queueHeaderTitle.textContent = L.queueTitle;
   if (playerLargeArtPlaceholderLabel) playerLargeArtPlaceholderLabel.textContent = L.noArtwork;
 
-  if (typeof window.renderDownloadQueue === 'function') {
-    window.renderDownloadQueue();
-  }
+  window.refreshQueueLanguage?.();
 
   if (typeof window.updateSavePathDisplay === 'function') {
     window.updateSavePathDisplay();

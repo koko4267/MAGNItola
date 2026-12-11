@@ -103,6 +103,10 @@ async function findTrackTarget(directory, track) {
 
   const marker = ` [${track.suffix}]`;
   const stem = trimStem(track.stem, 251 - marker.length - 12) + marker;
+  if (base.occupied) {
+    const suffixed = await inspectTarget(directory, stem + '.mp3', track);
+    if (suffixed.exists) return suffixed;
+  }
   const prefix = stem.toLowerCase();
   const entries = await fs.readdir(directory).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
@@ -132,6 +136,17 @@ async function checkTrackFile(directory, payload) {
   return { exists, filePath, fileName };
 }
 
+async function publishTrack(temporaryPath, destination) {
+  try {
+    // Publish the complete file in one step. An existing name is never replaced.
+    await fs.link(temporaryPath, destination);
+  } catch (error) {
+    // FAT/exFAT and some network shares do not support hard links.
+    if (error.code === 'EEXIST') throw error;
+    await fs.copyFile(temporaryPath, destination, fs.constants.COPYFILE_EXCL);
+  }
+}
+
 async function saveTrackFile(directory, payload) {
   const track = getTrackRequest(payload);
   if (!(payload.buffer instanceof Uint8Array)) throw new Error('Invalid MP3 data');
@@ -144,12 +159,22 @@ async function saveTrackFile(directory, payload) {
     let target = await findTrackTarget(directory, track);
     if (!target.exists) {
       const temporaryPath = path.join(directory, randomUUID() + '.part');
+      const temporary = await fs.open(temporaryPath, 'wx');
       try {
-        await fs.writeFile(temporaryPath, payload.buffer, { flag: 'wx' });
-        // Saves in this directory are serialized. Look up another name if this one became occupied.
-        const current = await inspectTarget(directory, target.fileName, track);
-        if (current.occupied) target = current.exists ? current : await findTrackTarget(directory, track);
-        if (!target.exists) await fs.rename(temporaryPath, target.filePath);
+        try {
+          await fs.writeFile(temporary, payload.buffer);
+        } finally {
+          await temporary.close();
+        }
+        while (!target.exists) {
+          try {
+            await publishTrack(temporaryPath, target.filePath);
+            break;
+          } catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+            target = await findTrackTarget(directory, track);
+          }
+        }
       } finally {
         await fs.rm(temporaryPath, { force: true }).catch(() => {});
       }

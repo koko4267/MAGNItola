@@ -378,12 +378,26 @@ body {
 }
 
 .queue-list-container {
+  --queue-gap: 2px;
   flex: 1;
   overflow-y: auto;
   padding: 4px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--queue-gap);
+}
+
+.queue-row-group {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--queue-gap);
+  line-height: 1.2;
+  content-visibility: auto;
+  /* One badge line, its padding, the row padding/borders, and two extra lines per error. */
+  contain-intrinsic-block-size: calc(
+    var(--queue-rows) * (1lh + 10px + var(--queue-gap)) - var(--queue-gap) + var(--queue-errors, 0) * 2lh
+  );
 }
 
 .queue-item-row {

@@ -6,9 +6,9 @@ let downloadQueue = [];
 let completedCount = 0;
 
 // Render download queue
-function getQueueStatusInfo(status) {
+function getQueueStatuses() {
   const L = window.L || {};
-  const statusMap = {
+  return {
     wait: { text: L.queueStatusWait || 'WAIT', title: '' },
     down: { text: L.queueStatusDown || 'DOWN', title: '' },
     done: { text: L.queueStatusDone || 'DONE', title: L.saved || 'Saved' },
@@ -16,8 +16,9 @@ function getQueueStatusInfo(status) {
     fail: { text: L.queueStatusFail || 'FAIL', title: L.failed || 'Download failed' },
     drm: { text: L.queueStatusDrm || 'DRM', title: L.drmProtected || 'Protected by DRM (SoundCloud Go+)' }
   };
-  return statusMap[status] || statusMap.wait;
 }
+
+const QUEUE_GROUP_SIZE = 64;
 
 function renderDownloadQueue() {
   const queueList = document.getElementById('queueListContainer');
@@ -32,9 +33,17 @@ function renderDownloadQueue() {
   queueList.replaceChildren();
   if (!total) return;
   const fragment = document.createDocumentFragment();
+  const statuses = getQueueStatuses();
+  let group = fragment;
 
   for (let i = 0; i < total; i++) {
     const { track, status, reason } = downloadQueue[i];
+    if (total > 2 * QUEUE_GROUP_SIZE && i % QUEUE_GROUP_SIZE === 0) {
+      group = document.createElement('div');
+      group.className = 'queue-row-group';
+      group.style.setProperty('--queue-rows', Math.min(QUEUE_GROUP_SIZE, total - i));
+      fragment.appendChild(group);
+    }
 
     const row = document.createElement('div');
     row.className = 'queue-item-row';
@@ -42,7 +51,7 @@ function renderDownloadQueue() {
 
     const statusBadge = document.createElement('span');
     statusBadge.className = `queue-item-status queue-status-${status}`;
-    const statusInfo = getQueueStatusInfo(status);
+    const statusInfo = statuses[status] || statuses.wait;
     statusBadge.textContent = statusInfo.text;
     if (statusInfo.title) {
       statusBadge.title = statusInfo.title;
@@ -59,8 +68,11 @@ function renderDownloadQueue() {
     row.appendChild(statusBadge);
     row.appendChild(titleEl);
     row.appendChild(artistEl);
-    renderReason(row, status, reason);
-    fragment.appendChild(row);
+    if (status === 'fail') {
+      renderReason(row, status, reason);
+      updateGroupErrors(group, 1);
+    }
+    group.appendChild(row);
   }
 
   queueList.appendChild(fragment);
@@ -73,18 +85,44 @@ function renderDownloadQueue() {
   }
 }
 
+function updateGroupErrors(group, delta) {
+  if (group?.className !== 'queue-row-group' || !delta) return;
+  const errors = Number(group.style.getPropertyValue('--queue-errors')) + delta;
+  group.style.setProperty('--queue-errors', errors);
+}
+
+function refreshQueueLanguage() {
+  const statuses = getQueueStatuses();
+  let activeRow;
+  for (let i = 0; i < downloadQueue.length; i++) {
+    const { track, status, reason } = downloadQueue[i];
+    const row = document.getElementById(`queueItem-${i}`);
+    const badge = row.firstElementChild;
+    const info = statuses[status];
+    badge.firstChild.data = info.text;
+    if (info.title) badge.title = info.title;
+    if (!track.title) row.children[1].textContent = window.L.untitled;
+    if (!track.user?.username) row.children[2].textContent = window.L.defaultArtist;
+    if (status === 'fail') renderReason(row, status, reason);
+    if (status === 'down') activeRow = row;
+  }
+  activeRow?.scrollIntoView({ block: 'nearest' });
+}
+
 function updateQueueItemStatus(index, status, reason = '') {
   const item = downloadQueue[index];
   const isComplete = (value) => value !== 'wait' && value !== 'down';
   completedCount += Number(isComplete(status)) - Number(isComplete(item.status));
+  const previousStatus = item.status;
   item.status = status;
   item.reason = reason;
   const row = document.getElementById(`queueItem-${index}`);
   if (row) {
+    updateGroupErrors(row.parentElement, Number(status === 'fail') - Number(previousStatus === 'fail'));
     const badge = row.querySelector('.queue-item-status');
     if (badge) {
       badge.className = `queue-item-status queue-status-${status}`;
-      const statusInfo = getQueueStatusInfo(status);
+      const statusInfo = getQueueStatuses()[status];
       badge.textContent = statusInfo.text;
       badge.title = statusInfo.title || '';
     }
@@ -311,6 +349,7 @@ Object.assign(window, {
   stopDownload,
   isDownloading,
   renderDownloadQueue,
+  refreshQueueLanguage,
   renderSummary,
   showInputError
 });

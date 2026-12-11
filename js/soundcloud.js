@@ -21,16 +21,19 @@ async function refreshSoundCloudClientId(signal) {
   }
 }
 
-async function requestSoundCloud(url, signal) {
+async function requestSoundCloud(url, signal, trackAuthorization) {
   signal.throwIfAborted();
   const endpoint = new URL(url);
+  if (!window.isSoundCloudApiUrl(endpoint)) throw new Error('invalidApiEndpoint');
+  if (trackAuthorization) endpoint.searchParams.set('track_authorization', trackAuthorization);
   const clientId = localStorage.getItem(clientIdStorageKey) || window.APP_CONFIG.SOUNDCLOUD_CLIENT_ID;
   if (!endpoint.searchParams.has('client_id')) endpoint.searchParams.set('client_id', clientId);
-  const response = await window.fetchWithRetry(endpoint.href, { signal });
+  const options = { signal, referrerPolicy: 'no-referrer' };
+  const response = await window.fetchWithRetry(endpoint.href, options);
   if (response.status !== 401) return response;
 
   endpoint.searchParams.set('client_id', (await refreshSoundCloudClientId(signal)) || clientId);
-  return window.fetchWithRetry(endpoint.href, { signal });
+  return window.fetchWithRetry(endpoint.href, options);
 }
 
 function parseSoundCloudLink(value) {
@@ -150,6 +153,7 @@ async function resolveSoundCloudUrl(url, signal) {
       if (!lData.next_href) break;
       const nextPage = URL.parse(lData.next_href, likesUrl);
       if (nextPage?.origin !== 'https://api-v2.soundcloud.com') throw new Error('likesPageFailed');
+      nextPage.searchParams.delete('client_id');
       likesUrl = nextPage.href;
     }
     signal.throwIfAborted();

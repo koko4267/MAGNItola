@@ -17,6 +17,7 @@ async function measure() {
     for (const size of [100, 1000, 10000]) {
       const results = await window.webContents.executeJavaScript(`(async () => {
         const size = ${size}, kind = '${kind}';
+        window.electronAPI = { refreshSoundCloudClientId: async () => 'fixture-client-id' };
         const tracks = Array.from({length: size}, (_, i) => ({
           id: i + 1, title: 'Track ' + i, user: {username: 'Artist ' + i % 17}, media: {transcodings: []}
         }));

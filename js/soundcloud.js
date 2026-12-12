@@ -26,13 +26,16 @@ async function requestSoundCloud(url, signal, trackAuthorization) {
   const endpoint = new URL(url);
   if (!window.isSoundCloudApiUrl(endpoint)) throw new Error('invalidApiEndpoint');
   if (trackAuthorization) endpoint.searchParams.set('track_authorization', trackAuthorization);
-  const clientId = localStorage.getItem(clientIdStorageKey) || window.APP_CONFIG.SOUNDCLOUD_CLIENT_ID;
-  if (!endpoint.searchParams.has('client_id')) endpoint.searchParams.set('client_id', clientId);
+  const cachedId = localStorage.getItem(clientIdStorageKey);
+  const clientId = endpoint.searchParams.get('client_id') || cachedId || (await refreshSoundCloudClientId(signal));
+  if (!clientId) throw new Error('soundCloudClientIdUnavailable');
+
+  endpoint.searchParams.set('client_id', clientId);
   const options = { signal, referrerPolicy: 'no-referrer' };
   const response = await window.fetchWithRetry(endpoint.href, options);
   if (response.status !== 401) return response;
 
-  endpoint.searchParams.set('client_id', (await refreshSoundCloudClientId(signal)) || clientId);
+  endpoint.searchParams.set('client_id', (await refreshSoundCloudClientId(signal)) || cachedId || clientId);
   return window.fetchWithRetry(endpoint.href, options);
 }
 

@@ -57,8 +57,8 @@ function renderer(scripts, overrides = {}) {
     Audio: class {},
     document,
     localStorage: {
-      getItem() {
-        return null;
+      getItem(key) {
+        return key === 'magnitola_sc_client_id' ? 'fixture-client-id' : null;
       }
     },
     L: {},
@@ -151,16 +151,17 @@ test('every literal renderer element ID exists in the shipped markup and IDs are
   }
 });
 
-test('a refreshed SoundCloud client ID is reused by later playlist requests', async () => {
+test('the first playlist request obtains a SoundCloud client ID and reuses the ID refreshed after a 401', async () => {
   const track = trackFixture();
   const requests = [];
   const storage = new Map();
+  const clientIds = ['initial', 'refreshed'];
   const app = renderer(['config', 'utils', 'soundcloud'], {
     localStorage: {
       getItem: (key) => storage.get(key),
       setItem: (key, value) => storage.set(key, value)
     },
-    electronAPI: { refreshSoundCloudClientId: async () => 'refreshed' },
+    electronAPI: { refreshSoundCloudClientId: async () => clientIds.shift() },
     fetch: async (input) => {
       const url = new URL(input);
       requests.push([url.pathname, url.searchParams.get('client_id')]);
@@ -175,10 +176,58 @@ test('a refreshed SoundCloud client ID is reused by later playlist requests', as
   );
   assert.equal(result.tracks[0].id, track.id);
   assert.deepEqual(requests, [
-    ['/resolve', app.APP_CONFIG.SOUNDCLOUD_CLIENT_ID],
+    ['/resolve', 'initial'],
     ['/resolve', 'refreshed'],
     ['/tracks', 'refreshed']
   ]);
+});
+
+test('a missing SoundCloud client ID reports a localized error and can be retried', async () => {
+  for (const lang of ['en', 'ru']) {
+    let clientId = null;
+    const requests = [];
+    const app = renderer(['locales', 'config', 'utils', 'soundcloud', 'downloader'], {
+      localStorage: { getItem: (key) => (key === 'magnitola_lang' ? lang : null), setItem() {} },
+      electronAPI: { refreshSoundCloudClientId: async () => clientId },
+      fetch: async (url) => {
+        requests.push(new URL(url).searchParams.get('client_id'));
+        return Response.json({ kind: 'playlist', tracks: [] });
+      }
+    });
+    app.document.getElementById('inputUrl').value = 'https://soundcloud.com/artist/sets/test';
+    await app.startDownloadFlow();
+    assert.deepEqual(requests, []);
+    assert.equal(app.document.getElementById('inputError').textContent, app.L.soundCloudClientIdUnavailable);
+
+    clientId = 'recovered';
+    await app.startDownloadFlow();
+    assert.deepEqual(requests, ['recovered']);
+    assert.equal(app.document.getElementById('inputError').textContent, app.L.noTracksFound);
+  }
+});
+
+test('aborting the initial SoundCloud client lookup cancels IPC before any API request', async () => {
+  const refresh = Promise.withResolvers();
+  const controller = new AbortController();
+  let cancelled = false;
+  const app = renderer(['config', 'utils', 'soundcloud'], {
+    localStorage: {
+      getItem: () => null,
+      setItem: () => assert.fail('cached an ID after cancellation')
+    },
+    electronAPI: {
+      refreshSoundCloudClientId: () => refresh.promise,
+      cancelClientRefresh: () => {
+        cancelled = true;
+        refresh.resolve('cancelled');
+      }
+    },
+    fetch: () => assert.fail('requested SoundCloud after cancellation')
+  });
+  const result = app.resolveSoundCloudUrl('https://soundcloud.com/artist/sets/test', controller.signal);
+  controller.abort();
+  assert.equal(cancelled, true);
+  await assert.rejects(result, { name: 'AbortError' });
 });
 
 test('playlist retains source positions when batch results arrive reversed and IDs repeat', async () => {
@@ -270,43 +319,47 @@ test('verified MP3 frames pass through unchanged after replacing the original ID
 
 test('HLS follows redirected playlist URLs and keeps segments in playlist order', async () => {
   const first = Promise.withResolvers();
-  const second = Promise.withResolvers();
+  const frames = mp3Frames();
+  frames[8] = 1;
   const received = [];
-  const app = renderer(['config', 'download-track']);
+  const track = trackFixture();
+  track.media.transcodings[0].format.protocol = 'hls';
   const url = 'https://fixture/master.m3u8';
-  const request = async (uri) => {
-    if (uri === url) {
-      return {
-        ok: true,
-        url: 'https://cdn/master.m3u8',
-        text: async () => '#EXT-X-STREAM-INF:BANDWIDTH=64000\nmedia/list.m3u8'
-      };
-    }
-    if (uri === 'https://cdn/media/list.m3u8') {
-      return {
-        ok: true,
-        url: 'https://cdn/segments/list.m3u8',
-        text: async () => '#EXT-X-MAP:URI="init.mp4"\nfirst.m4s\nsecond.m4s'
-      };
-    }
-    if (uri === 'https://cdn/segments/init.mp4') return new Response(Uint8Array.of(1));
-    if (uri === 'https://cdn/segments/first.m4s') return first.promise;
-    if (uri === 'https://cdn/segments/second.m4s') return second.promise;
-    assert.fail('Unexpected HLS URL ' + uri);
-  };
-  const download = app.downloadHlsAudio(url, request, new AbortController().signal, (update) => received.push(update));
-  second.resolve(new Response(Uint8Array.of(4, 5)));
+  let saved;
+  const app = mockAudioDownload(null, {
+    fetch: async (uri) => {
+      if (uri.includes('stream?')) return Response.json({ url });
+      if (uri === url) {
+        const master = new Response('#EXT-X-STREAM-INF:BANDWIDTH=64000\nmedia/list.m3u8');
+        return Object.defineProperty(master, 'url', { value: 'https://cdn/master.m3u8' });
+      }
+      if (uri === 'https://cdn/media/list.m3u8') {
+        const media = new Response('#EXT-X-MAP:URI="init.mp4"\nfirst.m4s\nsecond.m4s');
+        return Object.defineProperty(media, 'url', { value: 'https://cdn/segments/list.m3u8' });
+      }
+      if (uri === 'https://cdn/segments/init.mp4') return new Response(frames.subarray(0, 4));
+      if (uri === 'https://cdn/segments/first.m4s') return first.promise;
+      if (uri === 'https://cdn/segments/second.m4s') return new Response(frames.subarray(417));
+      return new Response(null, { status: 404 });
+    },
+    electronAPI: {
+      saveTrack: async ({ buffer }) => {
+        saved = buffer;
+        return { success: true, filePath: 'out/test.mp3' };
+      }
+    },
+    addTrackToPlayer() {}
+  });
+  const download = app.downloadTrack(track, 1, 1, null, {}, 'out', new AbortController().signal, (update) => {
+    if (update.progress !== undefined) received.push(update.progress);
+  });
   await new Promise(setImmediate);
-  assert.deepEqual(
-    received.map((update) => update.progress),
-    [35]
-  );
-  first.resolve(new Response(Uint8Array.of(2, 3)));
-  assert.deepEqual(await download, Uint8Array.of(1, 2, 3, 4, 5));
-  assert.deepEqual(
-    received.map((update) => update.progress),
-    [35, 70]
-  );
+  first.resolve(new Response(frames.subarray(4, 417)));
+  assert.deepEqual(received, [0, 35]);
+  assert.equal(await download, true);
+  const tagSize = saved.subarray(6, 10).reduce((size, byte) => size * 128 + byte, 0);
+  assert.deepEqual(saved.subarray(10 + tagSize), frames);
+  assert.equal(received[2], 70);
 });
 
 test('declared HLS streams accept extensionless playlist URLs', async () => {
@@ -1012,8 +1065,15 @@ for (const publication of ['link', 'copyFile']) {
 test('invalid links stay local, and the queue accepts a corrected private link', async () => {
   for (const lang of ['en', 'ru']) {
     const targets = [];
+    let refreshes = 0;
     const app = renderer(['locales', 'config', 'utils', 'soundcloud', 'downloader'], {
-      localStorage: { getItem: (key) => (key === 'magnitola_lang' ? lang : null) },
+      localStorage: { getItem: (key) => (key === 'magnitola_lang' ? lang : null), setItem() {} },
+      electronAPI: {
+        refreshSoundCloudClientId: async () => {
+          refreshes++;
+          return 'fixture-client-id';
+        }
+      },
       fetch: async (url) => {
         targets.push(new URL(url).searchParams.get('url'));
         return Response.json({ kind: 'playlist', tracks: [] });
@@ -1031,9 +1091,11 @@ test('invalid links stay local, and the queue accepts a corrected private link',
       assert.equal(app.document.getElementById('inputError').textContent, app.LOCALES[lang].invalidUrlError);
     }
     assert.deepEqual(targets, []);
+    assert.equal(refreshes, 0);
     input.value = 'http://m.soundcloud.com/a/music/s-private?secret_token=test%2F';
     await app.startDownloadFlow();
     assert.deepEqual(targets, [input.value.replace('http:', 'https:')]);
+    assert.equal(refreshes, 1);
   }
 });
 
@@ -1196,23 +1258,35 @@ test('HLS reports DRM only when every available source and rendition is protecte
 });
 
 test('a ranged HLS rendition falls back within the same master before reading media', async () => {
-  const app = renderer(['config', 'download-track']);
+  const track = trackFixture();
+  track.media.transcodings[0].format.protocol = 'hls';
   const requests = [];
+  const frames = mp3Frames();
   const bodies = {
     '/master': '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2\nranged\n#EXT-X-STREAM-INF:BANDWIDTH=1\nplain',
     '/ranged': '#EXTM3U\n#EXT-X-MAP:BYTERANGE="2@0",URI="init"\nskip',
     '/plain': '#EXTM3U\n#EXT-X-MAP:URI="init,BYTERANGE=fake"\nsound',
-    '/init,BYTERANGE=fake': Uint8Array.of(1, 2),
-    '/sound': Uint8Array.of(3, 4)
+    '/init,BYTERANGE=fake': frames.subarray(0, 4),
+    '/sound': frames.subarray(4)
   };
-  const request = async (url) => {
-    const name = new URL(url).pathname;
-    requests.push(name);
-    assert.ok(Object.hasOwn(bodies, name));
-    return new Response(bodies[name]);
-  };
-  const audio = await app.downloadHlsAudio('https://fixture/master', request, new AbortController().signal, () => {});
-  assert.deepEqual(audio, Uint8Array.of(1, 2, 3, 4));
+  let saved;
+  const app = mockAudioDownload(null, {
+    fetch: async (url) => {
+      if (url.includes('stream?')) return Response.json({ url: 'https://fixture/master' });
+      const name = new URL(url).pathname;
+      requests.push(name);
+      return Object.hasOwn(bodies, name) ? new Response(bodies[name]) : new Response(null, { status: 404 });
+    },
+    electronAPI: {
+      saveTrack: async ({ buffer }) => {
+        saved = buffer;
+        return { success: true, filePath: 'out/test.mp3' };
+      }
+    },
+    addTrackToPlayer() {}
+  });
+  assert.equal(await app.downloadTrack(track, 1, 1, null, {}, 'out', new AbortController().signal, () => {}), true);
+  assert.deepEqual(saved.subarray(-frames.length), frames);
   assert.deepEqual(requests, Object.keys(bodies));
 });
 
@@ -1237,7 +1311,6 @@ test('changing tracks rotates animations while resuming keeps the current one', 
     electronAPI: { listAnimations: async () => ['first.mp4', 'second.webm'] }
   });
   const video = ctx.document.getElementById('playbackAnimation');
-  const gif = ctx.document.getElementById('playbackGif');
   video.play = async () => {
     video.paused = false;
   };
@@ -1245,11 +1318,11 @@ test('changing tracks rotates animations while resuming keeps the current one', 
     video.paused = true;
   };
   ctx.initPlayerListeners();
-  const selected = () => (video.hidden ? gif.src : video.src);
   vm.runInContext("currentPlayingTrack = { filePath: 'a.mp3' }", ctx);
   await listeners.playing();
-  const first = selected();
+  const first = video.src;
   assert.match(first, /assets\/animations\/(first\.mp4|second\.webm)$/);
+  assert.equal(video.hidden, false);
   const idle = ctx.document.getElementById('idleGif');
   assert.equal(idle.hidden, true);
   listeners.pause();
@@ -1258,51 +1331,14 @@ test('changing tracks rotates animations while resuming keeps the current one', 
   assert.equal(idle.hidden, true);
   await listeners.playing();
   assert.equal(video.paused, false);
-  assert.equal(selected(), first);
+  assert.equal(video.src, first);
   listeners.waiting();
   assert.equal(idle.hidden, false);
   assert.equal(video.hidden, true);
-  assert.equal(gif.hidden, true);
   await listeners.playing();
   assert.equal(idle.hidden, true);
-  assert.equal(selected(), first);
+  assert.equal(video.src, first);
   vm.runInContext("currentPlayingTrack = { filePath: 'b.mp3' }", ctx);
   await listeners.playing();
-  assert.notEqual(selected(), first);
-});
-
-test('a paused GIF keeps its displayed frame and resumes at the next frame', async () => {
-  const listeners = {};
-  const frames = [];
-  const timers = [];
-  const ctx = renderer(['player'], {
-    Audio: class {
-      addEventListener(name, callback) {
-        listeners[name] = callback;
-      }
-    },
-    electronAPI: { listAnimations: async () => ['loop.gif'], readAnimationGif: async () => new Uint8Array() },
-    ImageDecoder: class {
-      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount: 3 } };
-      async decode({ frameIndex }) {
-        return { image: { frameIndex, displayWidth: 10, displayHeight: 10, duration: 100000, close() {} } };
-      }
-    },
-    setTimeout: (callback) => timers.push(callback)
-  });
-  const gif = ctx.document.getElementById('playbackGif');
-  gif.getContext = () => ({ clearRect() {}, drawImage: (image) => frames.push(image.frameIndex) });
-  ctx.initPlayerListeners();
-  vm.runInContext("currentPlayingTrack = { filePath: 'a.mp3' }", ctx);
-  await listeners.playing();
-  await new Promise(setImmediate);
-  listeners.pause();
-  timers.shift()();
-  await new Promise(setImmediate);
-  assert.equal(gif.hidden, false);
-  assert.equal(ctx.document.getElementById('idleGif').hidden, true);
-  assert.deepEqual(frames, [0]);
-  await listeners.playing();
-  await new Promise(setImmediate);
-  assert.deepEqual(frames, [0, 1]);
+  assert.notEqual(video.src, first);
 });

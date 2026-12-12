@@ -140,12 +140,12 @@ async function downloadProgressiveAudio(url, request, signal, progressScale, rep
 
 const DRM_PROTECTED = Symbol('DRM-protected HLS');
 
-async function downloadHlsAudio(url, request, signal, report, prepare = (bytes) => bytes) {
+async function downloadHlsAudio(url, request, signal, report) {
   const response = await request(url);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   url = response.url || url;
   const playlist = await response.text();
-  if (!/^#EXT-X-STREAM-INF:/m.test(playlist)) return downloadHlsMedia(playlist, url, request, signal, report, prepare);
+  if (!/^#EXT-X-STREAM-INF:/m.test(playlist)) return downloadHlsMedia(playlist, url, request, signal, report);
 
   const lines = playlist.split('\n').map((line) => line.trim());
   let lastError;
@@ -161,14 +161,7 @@ async function downloadHlsAudio(url, request, signal, report, prepare = (bytes) 
       const variantUrl = new URL(uri, url).href;
       const variant = await request(variantUrl);
       if (!variant.ok) throw new Error(`HTTP ${variant.status}`);
-      const audio = await downloadHlsMedia(
-        await variant.text(),
-        variant.url || variantUrl,
-        request,
-        signal,
-        report,
-        prepare
-      );
+      const audio = await downloadHlsMedia(await variant.text(), variant.url || variantUrl, request, signal, report);
       if (audio === DRM_PROTECTED) protectedVariants++;
       else if (audio) return audio;
     } catch (error) {
@@ -181,7 +174,7 @@ async function downloadHlsAudio(url, request, signal, report, prepare = (bytes) 
   return null;
 }
 
-async function downloadHlsMedia(playlist, url, request, signal, report, prepare) {
+async function downloadHlsMedia(playlist, url, request, signal, report) {
   if (/^#EXT-X-STREAM-INF:/m.test(playlist)) return null;
   if (playlist.includes('METHOD=SAMPLE-AES') || playlist.includes('com.apple.streamingkeydelivery')) {
     return DRM_PROTECTED;
@@ -235,7 +228,7 @@ async function downloadHlsMedia(playlist, url, request, signal, report, prepare)
   signal.throwIfAborted();
   if (segmentError) throw segmentError;
   if (initChunk) chunks.unshift(initChunk);
-  return receivedBytes ? prepare(joinAudioChunks(chunks, receivedBytes)) : null;
+  return receivedBytes ? prepareTrackAudio(joinAudioChunks(chunks, receivedBytes), signal, report) : null;
 }
 
 async function prepareTrackAudio(bytes, signal, report) {
@@ -337,7 +330,6 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
     }
     playable.sort((a, b) => scoreStream(b) - scoreStream(a));
 
-    const prepare = (bytes) => prepareTrackAudio(bytes, signal, report);
     let sourceAudio;
     let lastSourceError;
 
@@ -357,9 +349,9 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
         if (!isHls) {
           const isMp3 = protocol === 'progressive' && selected.format?.mime_type === 'audio/mpeg';
           const bytes = await downloadProgressiveAudio(audioCdnUrl, request, signal, isMp3 ? 100 : 70, report);
-          sourceAudio = await prepare(bytes);
+          sourceAudio = await prepareTrackAudio(bytes, signal, report);
         } else {
-          sourceAudio = await downloadHlsAudio(audioCdnUrl, request, signal, report, prepare);
+          sourceAudio = await downloadHlsAudio(audioCdnUrl, request, signal, report);
           if (sourceAudio === DRM_PROTECTED) {
             protectedSources++;
             sourceAudio = null;

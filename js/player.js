@@ -534,41 +534,11 @@ function initPlayerListeners() {
 
   audio.addEventListener('play', updatePlaybackButton);
   const animation = document.getElementById('playbackAnimation');
-  const gif = document.getElementById('playbackGif');
   const idleGif = document.getElementById('idleGif');
   const animations = window.electronAPI?.listAnimations?.().catch(() => []);
   let animationTrackPath = null;
   let currentAnimation = null;
   let playbackEvent = 0;
-  let decoder = null;
-  let nextFrame = 0;
-
-  async function playGif(eventId) {
-    if (!decoder) {
-      const data = await window.electronAPI.readAnimationGif(currentAnimation);
-      if (eventId !== playbackEvent) return;
-      decoder = new ImageDecoder({ type: 'image/gif', data });
-    }
-    await decoder.tracks.ready;
-    const context = gif.getContext('2d');
-    while (eventId === playbackEvent) {
-      const { image } = await decoder.decode({ frameIndex: nextFrame });
-      const duration = image.duration / 1000;
-      try {
-        if (eventId !== playbackEvent) return;
-        if (gif.width !== image.displayWidth) gif.width = image.displayWidth;
-        if (gif.height !== image.displayHeight) gif.height = image.displayHeight;
-        context.clearRect(0, 0, gif.width, gif.height);
-        context.drawImage(image, 0, 0);
-        const frames = decoder.tracks.selectedTrack.frameCount;
-        if (frames === 1) return;
-        nextFrame = (nextFrame + 1) % frames;
-      } finally {
-        image.close();
-      }
-      await new Promise((resolve) => setTimeout(resolve, Math.max(10, duration)));
-    }
-  }
 
   audio.addEventListener('playing', async () => {
     const eventId = ++playbackEvent;
@@ -586,17 +556,11 @@ function initPlayerListeners() {
       const choices = files.length > 1 ? files.filter((name) => name !== currentAnimation) : files;
       currentAnimation = choices[Math.floor(Math.random() * choices.length)];
       animationTrackPath = currentPlayingTrack.filePath;
-      decoder?.close();
-      decoder = null;
-      nextFrame = 0;
-      if (/\.gif$/i.test(currentAnimation)) gif.getContext('2d').clearRect(0, 0, gif.width, gif.height);
-      else animation.src = 'assets/animations/' + encodeURIComponent(currentAnimation);
+      animation.src = 'assets/animations/' + encodeURIComponent(currentAnimation);
     }
     idleGif.hidden = true;
-    animation.hidden = /\.gif$/i.test(currentAnimation);
-    gif.hidden = !animation.hidden;
-    const playback = animation.hidden ? playGif(eventId) : animation.play();
-    playback.catch((error) => {
+    animation.hidden = false;
+    animation.play().catch((error) => {
       if (eventId === playbackEvent && error.name !== 'AbortError') console.warn('Animation playback failed:', error);
     });
   });
@@ -611,7 +575,6 @@ function initPlayerListeners() {
       playbackEvent++;
       idleGif.hidden = false;
       animation.hidden = true;
-      gif.hidden = true;
       if (animation.paused === false) animation.pause();
     });
   }

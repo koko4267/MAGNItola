@@ -82,7 +82,6 @@ async function check(contents) {
       'checkFileExists',
       'getDefaultDownloadsFolder',
       'listAnimations',
-      'readAnimationGif',
       'readClipboard',
       'readTrackCover',
       'refreshSoundCloudClientId',
@@ -154,8 +153,23 @@ async function check(contents) {
   assert.equal(outside.status, 416);
   assert.equal(outside.headers.get('content-range'), 'bytes */' + wav.length);
   assert.equal((await contents.session.fetch(mediaUrl, { headers: { Range: 'invalid' } })).status, 400);
+  await run(`const video = document.getElementById('playbackAnimation');
+    const idle = document.getElementById('idleGif');`);
+  await until('idle.complete && idle.naturalWidth > 0 && !idle.hidden && video.hidden');
+  assert.match(await run('idle.currentSrc'), /\/assets\/images\/idle\.gif$/);
   await run("audio.muted = true; playTrack(libraryTracks.find(track => track.fileName === 'playing.wav'))");
   await until('audio.currentTime > 0 && !audio.paused');
+  await until('video.currentTime > 0 && !video.paused && !video.hidden && idle.hidden');
+  const firstAnimation = await run('video.currentSrc');
+  assert.match(firstAnimation, /\/assets\/animations\/[^/]+\.(mp4|webm)$/i);
+  await run("document.getElementById('btnPlayerPlay').click()");
+  await until('audio.paused && video.paused && !video.hidden && idle.hidden');
+  const pausedAt = await run('video.currentTime');
+  await delay(100);
+  assert.equal(await run('video.currentTime'), pausedAt);
+  await run("document.getElementById('btnPlayerPlay').click()");
+  await until(`!audio.paused && !video.paused && video.currentTime !== ${pausedAt}`);
+  assert.equal(await run('video.currentSrc'), firstAnimation);
   await run("document.getElementById('btnBrowseFolder').click()");
   await until("libraryTracks.length === 1 && libraryTracks[0].fileName === 'next.wav'");
   assert.equal((await range(first, 'unused.wav')).status, 403);
@@ -171,8 +185,15 @@ async function check(contents) {
   );
   await run('playTrack(libraryTracks[0])');
   await until('audio.currentTime > 0 && !audio.paused');
+  await until(`!video.hidden && !video.paused && idle.hidden && video.currentTime > 0 &&
+    video.currentSrc !== ${JSON.stringify(firstAnimation)}`);
   assert.equal((await range(first, 'playing.wav')).status, 403);
+  await run(`document.getElementById('btnRepeat').click();
+    document.getElementById('btnRepeat').click();
+    audio.currentTime = audio.duration - 0.25;`);
+  await until('audio.ended && video.paused && video.hidden && !idle.hidden && idle.naturalWidth > 0');
   console.log('Playback and seek after folder change passed; old media registrations released.');
+  console.log('Video rotation, pause, resume and idle animation passed with local tracks.');
 }
 
 const watchdog = setTimeout(() => {

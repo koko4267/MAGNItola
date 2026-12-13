@@ -7,7 +7,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/koko4267/magnitola.git"
+    "url": "https://github.com/koko4267/MAGNItola.git"
   },
   "scripts": {
     "start": "electron .",
@@ -70,6 +70,10 @@
       "uninstallDisplayName": "MAGNItola"
     },
     "extraResources": [
+      {
+        "from": "LICENSE",
+        "to": "licenses/MAGNItola-MIT.txt"
+      },
       "licenses/lamejs"
     ],
     "files": [

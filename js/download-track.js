@@ -268,7 +268,9 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
     ? track.user.username || window.L?.unknownArtist || 'Unknown Artist'
     : window.L?.defaultArtist || 'MAGNItola';
   const artwork = track.artwork_url || (track.user ? track.user.avatar_url : null);
-  const fileName = `${window.sanitizeFileName(artist)} - ${window.sanitizeFileName(title)}.mp3`;
+  const safeArtist = window.sanitizeFileName(window.stripSoundCloudShareLinks(artist));
+  const safeTitle = window.sanitizeFileName(window.stripSoundCloudShareLinks(title));
+  const fileName = `${safeArtist} - ${safeTitle}.mp3`;
   const fileRequest = {
     folder: downloadFolder,
     subFolder,
@@ -405,6 +407,15 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
       return false;
     }
 
+    // Keep duplicate detection available when the API did not return a numeric track ID.
+    const hasSoundCloudId = /^\d{1,32}$/.test(String(track.id));
+    const identityUrl = hasSoundCloudId ? null : window.normalizeSoundCloudUrl(track.permalink_url);
+    let soundCloudUrlHash;
+    if (identityUrl) {
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identityUrl));
+      soundCloudUrlHash = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    }
+
     // Write ID3v2.3 tags
     const extraTags = {
       album: setMeta.title || track.publisher_metadata?.album_title || null,
@@ -412,8 +423,9 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
       year: track.created_at ? new Date(track.created_at).getFullYear() : null,
       genre: track.genre || null,
       comment: track.description || null,
-      url: track.permalink_url || null,
-      soundCloudId: track.id
+      url: track.sharing === 'private' ? null : track.permalink_url,
+      soundCloudId: track.id,
+      soundCloudUrlHash
     };
 
     const id3Tag = window.createId3v23Tag(title, artist, artworkBuffer, extraTags);

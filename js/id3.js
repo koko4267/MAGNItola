@@ -1,6 +1,30 @@
 // ID3v2.3 tag writer
 // Header size is syncsafe; frame sizes are UInt32BE.
 
+function publicSoundCloudPermalink(value) {
+  if (typeof value !== 'string') return null;
+  const url = URL.parse(value);
+  if (
+    !url ||
+    !['https:', 'http:'].includes(url.protocol) ||
+    !['soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com'].includes(url.hostname) ||
+    url.username ||
+    url.password ||
+    url.port ||
+    !/^\/[a-z\d_-]+\/[a-z\d_-]+\/?$/i.test(url.pathname)
+  ) {
+    return null;
+  }
+  return `https://soundcloud.com${url.pathname.replace(/\/$/, '')}`;
+}
+
+function stripSoundCloudShareLinks(text) {
+  return text.replace(
+    /\b(?:https?:\/\/)?(?:[a-z\d-]+\.)*soundcloud\.com(?::\d+)?(?=\/|[?#]|\s|$)[^\s<>"']*/gi,
+    (link) => publicSoundCloudPermalink(link.includes('://') ? link : `https://${link}`) || ''
+  );
+}
+
 function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
   function packFrame(frameId, body) {
     if (!body || body.length === 0) return null;
@@ -18,7 +42,7 @@ function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
 
   function makeTextFrame(frameId, text) {
     if (!text || typeof text !== 'string') return null;
-    const clean = text.trim();
+    const clean = stripSoundCloudShareLinks(text).trim();
     if (!clean) return null;
 
     const bytes = [0x01, 0xff, 0xfe];
@@ -31,7 +55,7 @@ function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
 
   function makeCommentFrame(commentText) {
     if (!commentText || typeof commentText !== 'string') return null;
-    const clean = commentText.slice(0, 255).trim();
+    const clean = stripSoundCloudShareLinks(commentText).slice(0, 255).trim();
     if (!clean) return null;
 
     const bytes = [0x01, 0x65, 0x6e, 0x67, 0xff, 0xfe, 0x00, 0x00, 0xff, 0xfe];
@@ -43,8 +67,7 @@ function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
   }
 
   function makeUrlFrame(url) {
-    if (!url || typeof url !== 'string') return null;
-    const cleanUrl = url.trim();
+    const cleanUrl = publicSoundCloudPermalink(url);
     if (!cleanUrl) return null;
 
     const bytes = [0x00, 0x00];
@@ -67,17 +90,19 @@ function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
     return packFrame('APIC', body);
   }
 
-  const identity =
-    extra.soundCloudId && /^\d+$/.test(String(extra.soundCloudId))
-      ? new TextEncoder().encode(`\0SoundCloud Track ID\0${extra.soundCloudId}`)
-      : null;
+  const identity = /^\d{1,32}$/.test(String(extra.soundCloudId))
+    ? new TextEncoder().encode(`\0SoundCloud Track ID\0${extra.soundCloudId}`)
+    : null;
+  const urlHash = /^[a-f\d]{64}$/.test(extra.soundCloudUrlHash)
+    ? new TextEncoder().encode(`\0SoundCloud URL SHA-256\0${extra.soundCloudUrlHash}`)
+    : null;
   const frames = [
     makeTextFrame('TIT2', title),
     makeTextFrame('TPE1', artist),
     makeTextFrame('TALB', extra.album && String(extra.album)),
     makeTextFrame('TRCK', extra.trackNumber && String(extra.trackNumber)),
     makeTextFrame('TYER', extra.year && String(extra.year)),
-    packFrame('TXXX', identity),
+    packFrame('TXXX', identity || urlHash),
     makeTextFrame('TCON', extra.genre && String(extra.genre)),
     makeCommentFrame(extra.comment),
     makeUrlFrame(extra.url),
@@ -111,3 +136,4 @@ function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
 }
 
 window.createId3v23Tag = createId3v23Tag;
+window.stripSoundCloudShareLinks = stripSoundCloudShareLinks;

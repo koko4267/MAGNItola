@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
 const { scanLibrary, readTrackCover } = require('../library.cjs');
 const { checkTrackFile, saveTrackFile } = require('../track-files.cjs');
 
@@ -52,6 +53,7 @@ function renderer(scripts, overrides = {}) {
     AbortController,
     Uint8Array,
     TextEncoder,
+    crypto: webcrypto,
     URL,
     Response,
     Audio: class {},
@@ -315,6 +317,63 @@ test('verified MP3 frames pass through unchanged after replacing the original ID
   assert.equal(added.fileName, 'actual [42].mp3');
   const tagSize = saved.buffer.subarray(6, 10).reduce((size, byte) => size * 128 + byte, 0);
   assert.deepEqual(saved.buffer.subarray(10 + tagSize), frames);
+});
+
+test('new MP3s keep public permalinks without embedding SoundCloud share links', async () => {
+  const publicUrl = 'https://soundcloud.com/artist/test';
+  const privatePath = `${publicUrl}/s-fixture-path`;
+  const shortLink = 'https://on.soundcloud.com/fixture-short';
+  const queryLink = `${publicUrl}?secret_token=fixture-query`;
+  const { createId3v23Tag } = renderer(['id3']);
+  const publicTag = Buffer.from(createId3v23Tag('Test', 'Artist', null, { url: queryLink }));
+  assert.equal(publicTag.includes(publicUrl), true);
+  assert.equal(publicTag.includes('fixture-query'), false);
+  assert.equal(Buffer.from(createId3v23Tag('Test', 'Artist', null, { url: privatePath })).includes('WXXX'), false);
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'magnitola-private-tags-'));
+  try {
+    let saved;
+    const app = mockAudioDownload(mp3Frames(), {
+      electronAPI: {
+        saveTrack: async (payload) => {
+          saved = payload;
+          return saveTrackFile(directory, payload);
+        }
+      },
+      addTrackToPlayer() {}
+    });
+    const track = {
+      ...trackFixture(),
+      title: `Test ${shortLink}`,
+      sharing: 'private',
+      permalink_url: publicUrl,
+      description: `Description ${privatePath} ${shortLink.replace('https://', '')} ${queryLink}`
+    };
+    assert.equal(
+      await app.downloadTrack(track, 1, 1, null, {}, directory, new AbortController().signal, () => {}),
+      true
+    );
+    const mp3 = Buffer.from(saved.buffer);
+    assert.equal(mp3.includes('WXXX'), false);
+    for (const marker of ['fixture-path', 'fixture-short', 'fixture-query']) {
+      assert.equal(mp3.includes(marker), false);
+      assert.equal(mp3.includes(Buffer.from(marker, 'utf16le')), false);
+      assert.equal(saved.fileName.includes(marker), false);
+    }
+    assert.equal(mp3.includes(Buffer.from('Description', 'utf16le')), true);
+    assert.equal((await checkTrackFile(directory, saved)).exists, true);
+
+    const trackWithoutId = { ...track, id: undefined, title: 'No ID', permalink_url: privatePath };
+    assert.equal(
+      await app.downloadTrack(trackWithoutId, 1, 1, null, {}, directory, new AbortController().signal, () => {}),
+      true
+    );
+    assert.equal(Buffer.from(saved.buffer).includes('SoundCloud URL SHA-256'), true);
+    assert.equal(Buffer.from(saved.buffer).includes('fixture-path'), false);
+    assert.equal((await checkTrackFile(directory, saved)).exists, true);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('HLS follows redirected playlist URLs and keeps segments in playlist order', async () => {

@@ -8,4 +8,14 @@ function isSoundCloudApiUrl(url) {
   );
 }
 
-if (typeof module !== 'undefined') module.exports = { isSoundCloudApiUrl };
+function normalizeSoundCloudUrl(value) {
+  if (typeof value !== 'string') return null;
+  const url = URL.parse(value);
+  if (!url) return null;
+  const host = url.hostname.replace(/^www\./, '');
+  const pathname = url.pathname.replace(/\/+$/, '');
+  if (!['http:', 'https:'].includes(url.protocol) || host !== 'soundcloud.com' || !pathname) return null;
+  return `https://${host}${pathname}`;
+}
+
+if (typeof module !== 'undefined') module.exports = { isSoundCloudApiUrl, normalizeSoundCloudUrl };

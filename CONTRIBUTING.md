@@ -18,3 +18,5 @@ Search [existing issues](https://github.com/koko4267/MAGNItola/issues) first. Us
 ## Releases / Релизы
 
 For maintainers, update `package.json` and `package-lock.json` to the same version, merge the version bump, then push a matching tag such as `v1.4.0`. The [release workflow](.github/workflows/build.yml) tests and builds the Windows installer before publishing it to GitHub Releases. For a manual run, select the intended commit and use the tag that matches its package version.
+
+Every release includes `SHA256SUMS.txt`. To enable Authenticode through a trusted CI-compatible certificate, configure the GitHub Actions secrets `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` as required by the certificate. The workflow requires valid signatures on both the installer and the application when signing is configured. Without credentials, the release identifies the installer as unsigned. See [Windows code-signing options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options).

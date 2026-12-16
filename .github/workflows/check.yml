@@ -13,30 +13,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  secret-scan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Scan commit history for secrets
+        shell: pwsh
         run: |
-          archive="$RUNNER_TEMP/gitleaks.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$archive"
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
-          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" git --redact --log-opts="HEAD"
-
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          $archive = Join-Path $env:RUNNER_TEMP 'gitleaks.zip'
+          Invoke-WebRequest 'https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip' -OutFile $archive -MaximumRetryCount 3
+          $expected = 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Gitleaks checksum mismatch' }
+          $tools = Join-Path $env:RUNNER_TEMP 'gitleaks'
+          Expand-Archive $archive -DestinationPath $tools
+          & (Join-Path $tools 'gitleaks.exe') git --redact --log-opts=HEAD
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -45,18 +39,3 @@ jobs:
       - run: npm test
       - run: npm run test:electron
       - run: npm run lint
-
-  # Keep the status name required by the main branch protection rule.
-  check:
-    if: always()
-    needs: [secret-scan, windows]
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Require both checks to pass
-        env:
-          SCAN: ${{ needs.secret-scan.result }}
-          WINDOWS: ${{ needs.windows.result }}
-        run: |
-          echo "Secret scan $SCAN, Windows tests $WINDOWS"
-          test "$SCAN" = success && test "$WINDOWS" = success

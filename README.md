@@ -10,7 +10,7 @@ SoundCloud downloader and offline music player for Windows x64.
 [![Checks](https://github.com/koko4267/MAGNItola/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/koko4267/MAGNItola/actions/workflows/check.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[English](#english) · [Русский](#русский) · [Changelog / История версий](CHANGELOG.md) · [Security / Безопасность](SECURITY.md)
+[English](#english) · [Русский](#русский) · [Releases / История версий](https://github.com/koko4267/MAGNItola/releases) · [Security / Безопасность](SECURITY.md)
 
 ## English
 

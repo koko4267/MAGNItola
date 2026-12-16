@@ -49,6 +49,8 @@ test('release tag selection binds both tag spellings to the checked-out commit',
   const expected = (tag) => `tag_name=${tag}\nsha=${sha}\n`;
   assert.equal(check(), expected('v1.2.0'));
   assert.throws(() => check('v1.1.0'), /match the package version/);
+  assert.equal(check('v1.2.0'), expected('v1.2.0'));
+  assert.throws(() => check('1.2.0'), /must start with v/);
   git('tag', '-a', '1.2.0', '-m', 'release');
   assert.equal(check(), expected('1.2.0'));
   assert.equal(check('1.2.0'), expected('1.2.0'));

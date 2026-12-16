@@ -1,5 +1,0 @@
-blank_issues_enabled: true
-contact_links:
-  - name: Report a vulnerability privately / Сообщить об уязвимости приватно
-    url: https://github.com/koko4267/MAGNItola/security/advisories/new
-    about: Keep sensitive details out of public issues. / Не публикуйте конфиденциальные сведения в Issues.

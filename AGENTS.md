@@ -28,7 +28,7 @@ Run these commands from the repository root. Use Node.js 24 for local checks to 
 | `js/encoder-worker.js`, `js/id3.js` | MP3 encoding in a Web Worker and ID3v2.3 tag generation. |
 | `index.html`, `css/styles.css`, `js/app.js`, `js/locales.js`, `js/config.js` | Markup and CSP, shared styles, event wiring, translations, and renderer settings. |
 
-`main.js`, `preload.js`, `library.cjs` and `track-files.cjs` use CommonJS. The renderer loads classic scripts from `index.html` and shares APIs through `window`. Load each script after its dependencies. The encoder worker loads `lame.min.js` via `importScripts`. When adding or moving a runtime file, check its loading path and the `build.files` list in `package.json`.
+`main.js`, `preload.js`, `library.cjs` and `track-files.cjs` use CommonJS. The renderer loads classic scripts from `index.html` and shares APIs through `window`. Load each script after its dependencies. The encoder worker loads `lame.min.js` via `importScripts`. When adding or moving a runtime file, check its loading path and the `build.fileOptions.files` list in `package.json`.
 
 ## Project conventions
 

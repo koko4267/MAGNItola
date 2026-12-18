@@ -1,21 +1,9 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { normalizeSoundCloudUrl } = require('./js/soundcloud-origin.js');
 
 const directoryWrites = new Map();
-
-function normalizeSoundCloudUrl(value) {
-  if (typeof value !== 'string') return null;
-  try {
-    const url = new URL(value);
-    const host = url.hostname.replace(/^www\./, '');
-    const pathname = url.pathname.replace(/\/+$/, '');
-    if (!['http:', 'https:'].includes(url.protocol) || host !== 'soundcloud.com' || !pathname) return null;
-    return `https://${host}${pathname}`;
-  } catch {
-    return null;
-  }
-}
 
 function getTrackRequest(payload) {
   const fileName = payload.fileName;
@@ -31,8 +19,9 @@ function getTrackRequest(payload) {
   const id = /^\d{1,32}$/.test(String(payload.soundCloudId)) ? String(payload.soundCloudId) : null;
   const url = normalizeSoundCloudUrl(payload.soundCloudUrl);
   if (!id && !url) throw new Error('trackIdentityMissing');
-  const suffix = id || createHash('sha256').update(url).digest('hex').slice(0, 20);
-  return { stem: path.basename(fileName, '.mp3'), id, url, suffix };
+  const urlHash = url && createHash('sha256').update(url).digest('hex');
+  const suffix = id || urlHash.slice(0, 20);
+  return { stem: path.basename(fileName, '.mp3'), id, url, urlHash, suffix };
 }
 
 async function matchesTrack(filePath, fileSize, track) {
@@ -67,8 +56,11 @@ async function matchesTrack(filePath, fileSize, track) {
           const description = data.toString('latin1', 1, separator);
           const value = data.toString('latin1', separator + 1).replace(/\0+$/, '');
           if (type === 'TXXX' && description === 'SoundCloud Track ID' && track.id) return value === track.id;
+          if (type === 'TXXX' && description === 'SoundCloud URL SHA-256' && track.urlHash) {
+            urlMatches ||= value === track.urlHash;
+          }
           if (type === 'WXXX' && !description && track.url === normalizeSoundCloudUrl(value)) {
-            urlMatches = Boolean(track.url);
+            urlMatches ||= Boolean(track.url);
           }
         }
       }

@@ -1,63 +1,56 @@
 <p align="center">
-  <img src="assets/images/magnitolalogo.jpg" width="180" alt="MAGNItola" />
+  <img src="assets/images/magnitolalogo.jpg" width="160" alt="" />
 </p>
 
-<p align="center">
-  <img src="assets/images/docs/demopic.jpg" alt="MAGNItola Interface" />
-</p>
+# MAGNItola
 
----
+SoundCloud downloader and offline music player for Windows x64.
 
-# English
+[![Latest release](https://img.shields.io/github/v/release/koko4267/MAGNItola?label=release)](https://github.com/koko4267/MAGNItola/releases/latest)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-SoundCloud music downloader and offline player for Windows.
+[English](#english) · [Русский](#русский) · [Releases / История версий](https://github.com/koko4267/MAGNItola/releases)
 
-### Features
-- Downloads SoundCloud tracks, playlists, and user likes.
-- Automatic folder organization for playlists, albums, and likes.
-- Encodes audio to MP3 (192 kbps) with ID3v2.3 tags and cover art.
-- Built-in offline audio player with seeking and library scanning.
-- Offline typography with bundled JetBrains Mono font.
+## English
 
-### Requirements
-- Windows x64
-- Node.js (for building from source)
+**[Download for Windows x64](https://github.com/koko4267/MAGNItola/releases/latest)**
 
-### Run and build
-```bash
-npm install
-npm start                     # run in dev mode
-npm.cmd run build             # build installer -> dist/MAGNItola-Setup-{version}.exe
-npm.cmd run build:installer   # build installer -> dist/MAGNItola-Setup-{version}.exe
+Download `MAGNItola-Setup-<version>.exe` under **Assets**. To verify the download, compare its SHA-256 hash with `SHA256SUMS.txt` from the same release.
+
+In the app, paste a SoundCloud track, playlist, or likes link, select a destination folder, and start the download. To play local music, select a folder containing audio files.
+
+- Downloads tracks, playlists, and user likes. Organizes playlists, albums, and likes into folders.
+- Preserves compatible MP3 audio and converts other supported streams to MP3 at 192 kbps by default. Saves ID3v2.3 tags and cover art.
+- Scans and plays local audio with seeking, shuffle, and repeat.
+
+![MAGNItola downloader and offline player](assets/images/docs/demopic.jpg)
+
+## Русский
+
+MAGNItola — загрузчик музыки из SoundCloud и офлайн-плеер для Windows x64.
+
+**[Скачать для Windows x64](https://github.com/koko4267/MAGNItola/releases/latest)**
+
+Скачайте `MAGNItola-Setup-<версия>.exe` из раздела **Assets**. Для проверки файла сравните его SHA-256 с контрольной суммой в `SHA256SUMS.txt` из того же релиза.
+
+В приложении вставьте ссылку на трек, плейлист или лайки SoundCloud, выберите папку и начните загрузку. Для воспроизведения локальной музыки выберите папку с аудиофайлами.
+
+- Скачивает треки, плейлисты и лайки. Раскладывает плейлисты, альбомы и лайки по папкам.
+- Сохраняет совместимые MP3 без перекодирования, остальные поддерживаемые потоки преобразует в MP3 с битрейтом 192 кбит/с по умолчанию. Записывает теги ID3v2.3 и обложки.
+- Сканирует и воспроизводит локальные аудиофайлы. Есть перемотка, случайный порядок и повтор.
+
+## Build / Сборка
+
+Windows x64 · Node.js 24 · PowerShell
+
+```powershell
+npm.cmd ci
+npm.cmd start
+npm.cmd run build
 ```
 
-### License
-[MIT](LICENSE)
+Installer / Установщик — `dist/MAGNItola-Setup-<version>.exe`.
 
----
+## License / Лицензия
 
-# Русский
-
-Загрузчик музыки и офлайн-плеер SoundCloud для Windows.
-
-### Возможности
-- Скачивание треков, плейлистов и лайков SoundCloud.
-- Автоматическая раскладка по папкам для плейлистов, альбомов и лайков.
-- Сохранение в MP3 (192 кбит/с) с тегами ID3v2.3 и обложками.
-- Встроенный офлайн-аудиоплеер с перемоткой и сканированием библиотеки.
-- Офлайн-типографика со встроенным шрифтом JetBrains Mono.
-
-### Требования
-- Windows x64
-- Node.js (для сборки из исходного кода)
-
-### Запуск и сборка
-```bash
-npm install
-npm start                     # запуск в режиме разработки
-npm.cmd run build             # сборка инсталлятора -> dist/MAGNItola-Setup-{version}.exe
-npm.cmd run build:installer   # сборка инсталлятора -> dist/MAGNItola-Setup-{version}.exe
-```
-
-### Лицензия
-[MIT](LICENSE)
+[MIT](LICENSE) · [lamejs](licenses/lamejs/NOTICE.txt) · [JetBrains Mono](fonts/OFL.txt)

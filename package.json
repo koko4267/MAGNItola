@@ -1,13 +1,14 @@
 {
   "name": "magnitola",
-  "version": "1.3.1",
+  "version": "1.3.2",
+  "private": true,
   "description": "Music & Metadata Downloader and Player with ID3v2.3 tagging",
   "main": "main.js",
   "author": "MAGNItola",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/koko4267/magnitola.git"
+    "url": "https://github.com/koko4267/MAGNItola.git"
   },
   "scripts": {
     "start": "electron .",
@@ -29,15 +30,16 @@
   ],
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "electron": "45.4.1",
-    "electron-builder": "^26.18.1",
+    "electron": "45.7.0",
+    "electron-builder": "27.0.0-alpha.17",
     "eslint": "^10.15.0",
     "globals": "^17.14.0",
     "prettier": "^3.10.1"
   },
   "overrides": {
     "minimatch@>=7.0.0 <11.0.10": "11.0.12",
-    "tar@^7.5.0": "8.1.7"
+    "tar@^7.5.0": "8.1.7",
+    "semver@>=7.0.0 <7.8.6": "7.8.6"
   },
   "build": {
     "appId": "com.magnitola.downloader",
@@ -69,24 +71,31 @@
       "artifactName": "MAGNItola-Setup-${version}.${ext}",
       "uninstallDisplayName": "MAGNItola"
     },
-    "extraResources": [
-      "licenses/lamejs"
-    ],
-    "files": [
-      "index.html",
-      "main.js",
-      "library.cjs",
-      "track-files.cjs",
-      "preload.js",
-      "lame.min.js",
-      "css/**/*",
-      "js/**/*",
-      "assets/animations/**/*",
-      "!assets/animations/**/*.txt",
-      "assets/images/**/*",
-      "!assets/images/docs/**/*",
-      "!assets/images/installer/**/*",
-      "fonts/**/*"
-    ]
+    "publish": null,
+    "fileOptions": {
+      "extraResources": [
+        {
+          "from": "LICENSE",
+          "to": "licenses/MAGNItola-MIT.txt"
+        },
+        "licenses/lamejs"
+      ],
+      "files": [
+        "index.html",
+        "main.js",
+        "library.cjs",
+        "track-files.cjs",
+        "preload.js",
+        "lame.min.js",
+        "css/**/*",
+        "js/**/*",
+        "assets/animations/**/*",
+        "!assets/animations/**/*.txt",
+        "assets/images/**/*",
+        "!assets/images/docs/**/*",
+        "!assets/images/installer/**/*",
+        "fonts/**/*"
+      ]
+    }
   }
 }

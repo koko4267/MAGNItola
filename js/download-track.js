@@ -89,6 +89,7 @@ function getLayer3Audio(audio) {
 }
 
 function joinAudioChunks(chunks, length) {
+  if (chunks.length === 1) return chunks[0];
   const result = new Uint8Array(length);
   let offset = 0;
   for (const chunk of chunks) {
@@ -116,24 +117,16 @@ async function downloadProgressiveAudio(url, request, signal, progressScale, rep
   if (!response.body) return null;
 
   const totalBytes = Number(response.headers.get('Content-Length'));
-  const reader = response.body.getReader();
   const chunks = [];
   let receivedBytes = 0;
   const startTime = Date.now();
 
-  try {
-    while (true) {
-      signal.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      receivedBytes += value.length;
-      const progress = totalBytes > 0 ? (receivedBytes / totalBytes) * progressScale : 0;
-      reportAudioProgress(report, receivedBytes, startTime, progress, totalBytes);
-    }
-  } finally {
-    if (signal.aborted) await reader.cancel().catch(() => {});
-    reader.releaseLock();
+  for await (const chunk of response.body) {
+    signal.throwIfAborted();
+    chunks.push(chunk);
+    receivedBytes += chunk.length;
+    const progress = totalBytes > 0 ? (receivedBytes / totalBytes) * progressScale : 0;
+    reportAudioProgress(report, receivedBytes, startTime, progress, totalBytes);
   }
   return joinAudioChunks(chunks, receivedBytes);
 }
@@ -205,28 +198,31 @@ async function downloadHlsMedia(playlist, url, request, signal, report) {
   let receivedBytes = initChunk?.length || 0;
   let nextIndex = 0;
   let completed = 0;
-  let segmentError;
+  // A failed segment invalidates this rendition. Stop its siblings before trying the next source.
+  const controller = new AbortController();
+  const segmentSignal = AbortSignal.any([signal, controller.signal]);
   async function downloadSegments() {
-    while (nextIndex < segmentUrls.length && !signal.aborted && !segmentError) {
+    while (nextIndex < segmentUrls.length) {
+      segmentSignal.throwIfAborted();
       const index = nextIndex++;
-      try {
-        const segment = await request(segmentUrls[index]);
-        if (!segment.ok) throw new Error(`HTTP ${segment.status}`);
-        const chunk = new Uint8Array(await segment.arrayBuffer());
-        chunks[index] = chunk;
-        receivedBytes += chunk.length;
-        completed++;
-        reportAudioProgress(report, receivedBytes, startTime, (completed / segmentUrls.length) * 70);
-      } catch (error) {
-        segmentError ??= error;
-      }
+      const segment = await request(segmentUrls[index], segmentSignal);
+      if (!segment.ok) throw new Error(`HTTP ${segment.status}`);
+      const chunk = new Uint8Array(await segment.arrayBuffer());
+      segmentSignal.throwIfAborted();
+      chunks[index] = chunk;
+      receivedBytes += chunk.length;
+      completed++;
+      reportAudioProgress(report, receivedBytes, startTime, (completed / segmentUrls.length) * 70);
     }
   }
 
-  const concurrency = window.APP_CONFIG.HLS_CONCURRENCY || 6;
-  await Promise.all(Array.from({ length: Math.min(concurrency, segmentUrls.length) }, downloadSegments));
-  signal.throwIfAborted();
-  if (segmentError) throw segmentError;
+  const concurrency = Math.min(window.APP_CONFIG.HLS_CONCURRENCY, segmentUrls.length);
+  try {
+    await Promise.all(Array.from({ length: concurrency }, downloadSegments));
+  } catch (error) {
+    controller.abort();
+    throw error;
+  }
   if (initChunk) chunks.unshift(initChunk);
   return receivedBytes ? prepareTrackAudio(joinAudioChunks(chunks, receivedBytes), signal, report) : null;
 }
@@ -238,7 +234,7 @@ async function prepareTrackAudio(bytes, signal, report) {
   if (mp3) return { mp3 };
 
   report({ progress: 70, stage: 'encoding', speed: window.L.encodingMp3Badge });
-  const context = new (window.AudioContext || window.webkitAudioContext)();
+  const context = new AudioContext();
   const cancelled = Promise.withResolvers();
   const cancel = () => cancelled.reject(signal.reason);
   signal.addEventListener('abort', cancel, { once: true });
@@ -259,15 +255,62 @@ async function prepareTrackAudio(bytes, signal, report) {
   }
 }
 
+function scoreStream({ format, preset }) {
+  let score = 0;
+  if (format?.protocol === 'progressive' && format?.mime_type === 'audio/mpeg') score += 500;
+  if (preset === 'aac_160k') score += 300;
+  if (preset === 'aac_96k') score += 200;
+  if (format?.mime_type?.includes('mp4') || format?.mime_type?.includes('aac')) score += 100;
+  return score;
+}
+
+async function downloadSourceAudio(track, request, signal, report) {
+  const sources = track.media?.transcodings || [];
+  const playable = sources.filter(
+    ({ format }) => format?.protocol !== 'cbc-encrypted-hls' && format?.protocol !== 'ctr-encrypted-hls'
+  );
+  playable.sort((a, b) => scoreStream(b) - scoreStream(a));
+
+  let protectedSources = sources.length - playable.length;
+  let lastError;
+  for (const { url, format } of playable) {
+    signal.throwIfAborted();
+    try {
+      const response = await window.requestSoundCloud(url, signal, track.track_authorization);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { url: cdnUrl } = await response.json();
+      if (!cdnUrl) continue;
+
+      const protocol = format?.protocol;
+      if (protocol === 'hls' || (protocol !== 'progressive' && cdnUrl.includes('.m3u8'))) {
+        const audio = await downloadHlsAudio(cdnUrl, request, signal, report);
+        if (audio === DRM_PROTECTED) protectedSources++;
+        else if (audio) return audio;
+      } else {
+        const isMp3 = protocol === 'progressive' && format?.mime_type === 'audio/mpeg';
+        const bytes = await downloadProgressiveAudio(cdnUrl, request, signal, isMp3 ? 100 : 70, report);
+        const audio = await prepareTrackAudio(bytes, signal, report);
+        if (audio) return audio;
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      lastError = error;
+    }
+  }
+  if (lastError) throw lastError;
+  if (sources.length && protectedSources === sources.length) return DRM_PROTECTED;
+  return null;
+}
+
 async function downloadTrack(track, index, total, subFolder, setMeta, downloadFolder, signal, report) {
   const api = window.electronAPI || null;
-  const request = (url) => window.fetchWithRetry(url, { signal });
+  const request = (url, requestSignal = signal) => window.fetchWithRetry(url, { signal: requestSignal });
 
   const title = track.title || window.L?.untitled || 'Untitled';
   const artist = track.user
     ? track.user.username || window.L?.unknownArtist || 'Unknown Artist'
     : window.L?.defaultArtist || 'MAGNItola';
-  const artwork = track.artwork_url || (track.user ? track.user.avatar_url : null);
+  const artwork = track.artwork_url || track.user?.avatar_url;
   const safeArtist = window.sanitizeFileName(window.stripSoundCloudShareLinks(artist));
   const safeTitle = window.sanitizeFileName(window.stripSoundCloudShareLinks(title));
   const fileName = `${safeArtist} - ${safeTitle}.mp3`;
@@ -284,7 +327,7 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
 
   signal.throwIfAborted();
   if (!track.id && !track.permalink_url) {
-    report({ status: 'fail', reason: window.L.trackIdentityMissing });
+    report({ status: 'fail', reason: 'trackIdentityMissing' });
     return false;
   }
 
@@ -301,7 +344,7 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
   if (api?.checkFileExists) {
     const check = await api.checkFileExists(fileRequest);
     signal.throwIfAborted();
-    if (check?.error) throw new Error(window.L[check.error] || check.error);
+    if (check?.error) throw new Error(check.error);
     if (check?.exists) {
       reportExistingFile();
       return true;
@@ -311,70 +354,20 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
   report({ status: 'down' });
 
   try {
-    const transcodings = track.media && track.media.transcodings ? track.media.transcodings : [];
-    if (transcodings.length === 0) {
-      report({ status: 'fail' });
+    const sourceAudio = await downloadSourceAudio(track, request, signal, report);
+    signal.throwIfAborted();
+    if (sourceAudio === DRM_PROTECTED) {
+      report({
+        progress: 0,
+        stage: 'drmProtected',
+        speed: window.L.queueStatusDrm,
+        size: window.L.naSize,
+        status: 'drm'
+      });
       return false;
     }
-
-    const isDrmProtocol = (protocol) => protocol === 'cbc-encrypted-hls' || protocol === 'ctr-encrypted-hls';
-
-    const playable = transcodings.filter((stream) => !isDrmProtocol(stream.format?.protocol));
-    let protectedSources = transcodings.length - playable.length;
-
-    function scoreStream({ format, preset }) {
-      let score = 0;
-      if (format?.protocol === 'progressive' && format?.mime_type === 'audio/mpeg') score += 500;
-      if (preset === 'aac_160k') score += 300;
-      if (preset === 'aac_96k') score += 200;
-      if (format?.mime_type?.includes('mp4') || format?.mime_type?.includes('aac')) score += 100;
-      return score;
-    }
-    playable.sort((a, b) => scoreStream(b) - scoreStream(a));
-
-    let sourceAudio;
-    let lastSourceError;
-
-    for (const selected of playable) {
-      signal.throwIfAborted();
-
-      try {
-        const streamResp = await window.requestSoundCloud(selected.url, signal, track.track_authorization);
-        if (!streamResp.ok) throw new Error(`HTTP ${streamResp.status}`);
-
-        const streamJson = await streamResp.json();
-        const audioCdnUrl = streamJson.url;
-        if (!audioCdnUrl) continue;
-
-        const protocol = selected.format?.protocol;
-        const isHls = protocol === 'hls' || (protocol !== 'progressive' && audioCdnUrl.includes('.m3u8'));
-        if (!isHls) {
-          const isMp3 = protocol === 'progressive' && selected.format?.mime_type === 'audio/mpeg';
-          const bytes = await downloadProgressiveAudio(audioCdnUrl, request, signal, isMp3 ? 100 : 70, report);
-          sourceAudio = await prepareTrackAudio(bytes, signal, report);
-        } else {
-          sourceAudio = await downloadHlsAudio(audioCdnUrl, request, signal, report);
-          if (sourceAudio === DRM_PROTECTED) {
-            protectedSources++;
-            sourceAudio = null;
-            continue;
-          }
-        }
-        if (sourceAudio) break;
-      } catch (error) {
-        signal.throwIfAborted();
-        lastSourceError = error;
-      }
-    }
-
-    signal.throwIfAborted();
     if (!sourceAudio) {
-      if (protectedSources === transcodings.length) {
-        report({ progress: 0, stage: 'drmProtected', speed: window.L.queueStatusDrm, size: window.L.naSize });
-        report({ status: 'drm' });
-        return false;
-      }
-      report({ status: 'fail', reason: lastSourceError?.message });
+      report({ status: 'fail' });
       return false;
     }
 
@@ -384,11 +377,12 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
       try {
         const coverResp = await request(hiResArtwork);
         if (coverResp.ok) {
-          const cBuf = await coverResp.arrayBuffer();
-          artworkBuffer = new Uint8Array(cBuf);
-          artworkBase64 = window.bufferToDataUrl(artworkBuffer, 'image/jpeg');
+          artworkBuffer = new Uint8Array(await coverResp.arrayBuffer());
+          artworkBase64 = `data:${window.getArtworkMimeType(artworkBuffer)};base64,${artworkBuffer.toBase64()}`;
         }
-      } catch {}
+      } catch {
+        signal.throwIfAborted();
+      }
     }
 
     let cleanMp3Audio = sourceAudio.mp3;
@@ -402,7 +396,7 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
     }
     report({ progress: 100 });
 
-    if (!cleanMp3Audio) {
+    if (!cleanMp3Audio?.length) {
       report({ status: 'fail' });
       return false;
     }
@@ -436,7 +430,7 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
     signal.throwIfAborted();
     const saveRes = await api?.saveTrack?.({ ...fileRequest, buffer: combined });
 
-    if (!saveRes?.success) throw new Error(window.L[saveRes?.error] || saveRes?.error || window.L.saveFailed);
+    if (!saveRes?.success) throw new Error(saveRes?.error || 'saveFailed');
     if (saveRes.exists) {
       reportExistingFile();
       return true;
@@ -455,12 +449,10 @@ async function downloadTrack(track, index, total, subFolder, setMeta, downloadFo
       downloadFolder
     );
 
-    report({ progress: 100 });
     report({ status: 'done' });
     return true;
   } catch (err) {
-    if (signal.aborted) throw signal.reason;
-    console.error('Download error for track:', err && err.message ? err.message : err, err);
+    signal.throwIfAborted();
     report({ status: 'fail', reason: err.message });
     return false;
   }

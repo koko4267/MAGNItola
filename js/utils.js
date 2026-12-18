@@ -1,34 +1,24 @@
 // Utility functions
 
-function sanitizeFileName(name) {
+function sanitizeFileName(name, maxLength) {
   return (name || 'Track')
     .replace(/[<>:"/\\|?*]+/g, '_')
     .replace(/[\x00-\x1f]/g, '')
     .trim()
-    .replace(/\.+$/, '');
+    .replace(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?= *\.)/i, '$1_')
+    .slice(0, maxLength)
+    .replace(/[\uD800-\uDBFF]$/, '')
+    .replace(/[. ]+$/, '');
 }
 
 function sanitizeFolderName(name) {
   if (!name || typeof name !== 'string') return '';
-  let clean = sanitizeFileName(name);
-  const reserved = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-  if (reserved.test(clean)) clean += '_';
-  return clean;
+  const clean = sanitizeFileName(name, 255);
+  return clean.replace(/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i, '$1_');
 }
 
 function getCoverArtUrl(url) {
   return url ? url.replace('-large', '-t500x500') : null;
-}
-
-function bufferToDataUrl(buf, mimeType = 'image/jpeg') {
-  let binary = '';
-  const len = buf.byteLength;
-  const chunkSize = 0x4000;
-  for (let i = 0; i < len; i += chunkSize) {
-    const sub = buf.subarray(i, Math.min(i + chunkSize, len));
-    binary += String.fromCharCode.apply(null, sub);
-  }
-  return `data:${mimeType};base64,${btoa(binary)}`;
 }
 
 function formatTime(seconds) {
@@ -60,39 +50,26 @@ async function fetchWithRetry(
   retries = window.APP_CONFIG?.MAX_FETCH_RETRIES || 3,
   baseDelayMs = window.APP_CONFIG?.RETRY_BASE_DELAY_MS || 800
 ) {
-  let lastError = null;
-  const maxJitter = window.APP_CONFIG?.RETRY_JITTER_MS || 200;
-
-  for (let attempt = 1; attempt <= retries; attempt++) {
+  const maxJitter = window.APP_CONFIG?.RETRY_JITTER_MS ?? 200;
+  const { signal } = options;
+  for (let attempt = 1; ; attempt++) {
+    signal?.throwIfAborted();
     try {
-      const resp = await fetch(url, options);
-      if (resp.ok) return resp;
-      if (resp.status === 429 || resp.status >= 500) {
-        if (attempt < retries) {
-          await resp.body?.cancel().catch(() => {});
-          const jitter = Math.floor(Math.random() * maxJitter);
-          const delay = baseDelayMs * Math.pow(2, attempt - 1) + jitter;
-          await retryDelay(delay, options.signal);
-          continue;
-        }
-      }
-      return resp;
-    } catch (err) {
-      options.signal?.throwIfAborted();
-      lastError = err;
-      if (attempt < retries) {
-        const jitter = Math.floor(Math.random() * maxJitter);
-        const delay = baseDelayMs * Math.pow(2, attempt - 1) + jitter;
-        await retryDelay(delay, options.signal);
-      }
+      const response = await fetch(url, options);
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable || attempt >= retries) return response;
+      await response.body?.cancel().catch(() => {});
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (attempt >= retries) throw error;
     }
+    const jitter = Math.floor(Math.random() * maxJitter);
+    await retryDelay(baseDelayMs * 2 ** (attempt - 1) + jitter, signal);
   }
-  throw lastError || new Error(`Fetch failed after ${retries} attempts: ${url}`);
 }
 
 window.sanitizeFileName = sanitizeFileName;
 window.sanitizeFolderName = sanitizeFolderName;
 window.getCoverArtUrl = getCoverArtUrl;
-window.bufferToDataUrl = bufferToDataUrl;
 window.formatTime = formatTime;
 window.fetchWithRetry = fetchWithRetry;

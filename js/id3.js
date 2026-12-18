@@ -25,76 +25,46 @@ function stripSoundCloudShareLinks(text) {
   );
 }
 
-function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
-  function packFrame(frameId, body) {
-    if (!body || body.length === 0) return null;
-    const frame = new Uint8Array(10 + body.length);
-    for (let i = 0; i < 4; i++) frame[i] = frameId.charCodeAt(i);
+function getArtworkMimeType(bytes) {
+  return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 ? 'image/png' : 'image/jpeg';
+}
 
-    const sz = body.length;
-    frame[4] = (sz >> 24) & 0xff;
-    frame[5] = (sz >> 16) & 0xff;
-    frame[6] = (sz >> 8) & 0xff;
-    frame[7] = sz & 0xff;
-    frame.set(body, 10);
+function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
+  const encoder = new TextEncoder();
+  function packFrame(frameId, body, prefix) {
+    if (!body?.length) return null;
+    const size = body.length + (prefix?.length || 0);
+    const frame = new Uint8Array(10 + size);
+    for (let i = 0; i < 4; i++) frame[i] = frameId.charCodeAt(i);
+    new DataView(frame.buffer).setUint32(4, size);
+    if (prefix) frame.set(prefix, 10);
+    frame.set(body, frame.length - body.length);
     return frame;
   }
 
   function makeTextFrame(frameId, text) {
     if (!text || typeof text !== 'string') return null;
-    const clean = stripSoundCloudShareLinks(text).trim();
+    const isComment = frameId === 'COMM';
+    let clean = stripSoundCloudShareLinks(text);
+    if (isComment) clean = clean.slice(0, 255);
+    clean = clean.trim();
     if (!clean) return null;
 
-    const bytes = [0x01, 0xff, 0xfe];
-    for (let i = 0; i < clean.length; i++) {
-      const code = clean.charCodeAt(i);
-      bytes.push(code & 0xff, (code >> 8) & 0xff);
-    }
-    return packFrame(frameId, new Uint8Array(bytes));
+    // UTF-16LE with BOM. COMM also includes the language and an empty description.
+    const prefix = isComment ? [1, 0x65, 0x6e, 0x67, 0xff, 0xfe, 0, 0, 0xff, 0xfe] : [1, 0xff, 0xfe];
+    const bytes = new Uint8Array(clean.length * 2);
+    const view = new DataView(bytes.buffer);
+    for (let i = 0; i < clean.length; i++) view.setUint16(2 * i, clean.charCodeAt(i), true);
+    return packFrame(frameId, bytes, prefix);
   }
 
-  function makeCommentFrame(commentText) {
-    if (!commentText || typeof commentText !== 'string') return null;
-    const clean = stripSoundCloudShareLinks(commentText).slice(0, 255).trim();
-    if (!clean) return null;
-
-    const bytes = [0x01, 0x65, 0x6e, 0x67, 0xff, 0xfe, 0x00, 0x00, 0xff, 0xfe];
-    for (let i = 0; i < clean.length; i++) {
-      const code = clean.charCodeAt(i);
-      bytes.push(code & 0xff, (code >> 8) & 0xff);
-    }
-    return packFrame('COMM', new Uint8Array(bytes));
-  }
-
-  function makeUrlFrame(url) {
-    const cleanUrl = publicSoundCloudPermalink(url);
-    if (!cleanUrl) return null;
-
-    const bytes = [0x00, 0x00];
-    for (let i = 0; i < cleanUrl.length; i++) {
-      bytes.push(cleanUrl.charCodeAt(i) & 0x7f);
-    }
-    return packFrame('WXXX', new Uint8Array(bytes));
-  }
-
-  function makeApicFrame(imgBytes) {
-    if (!imgBytes || imgBytes.length === 0) return null;
-    const mime = 'image/jpeg\0';
-    const body = new Uint8Array(1 + mime.length + 2 + imgBytes.length);
-    let p = 0;
-    body[p++] = 0x00;
-    for (let i = 0; i < mime.length; i++) body[p++] = mime.charCodeAt(i);
-    body[p++] = 0x03;
-    body[p++] = 0x00;
-    body.set(imgBytes, p);
-    return packFrame('APIC', body);
-  }
-
+  const permalink = publicSoundCloudPermalink(extra.url);
+  const pictureHeader = artworkBuffer?.length ? encoder.encode(`\0${getArtworkMimeType(artworkBuffer)}\0\x03\0`) : null;
   const identity = /^\d{1,32}$/.test(String(extra.soundCloudId))
-    ? new TextEncoder().encode(`\0SoundCloud Track ID\0${extra.soundCloudId}`)
+    ? encoder.encode(`\0SoundCloud Track ID\0${extra.soundCloudId}`)
     : null;
   const urlHash = /^[a-f\d]{64}$/.test(extra.soundCloudUrlHash)
-    ? new TextEncoder().encode(`\0SoundCloud URL SHA-256\0${extra.soundCloudUrlHash}`)
+    ? encoder.encode(`\0SoundCloud URL SHA-256\0${extra.soundCloudUrlHash}`)
     : null;
   const frames = [
     makeTextFrame('TIT2', title),
@@ -104,9 +74,9 @@ function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
     makeTextFrame('TYER', extra.year && String(extra.year)),
     packFrame('TXXX', identity || urlHash),
     makeTextFrame('TCON', extra.genre && String(extra.genre)),
-    makeCommentFrame(extra.comment),
-    makeUrlFrame(extra.url),
-    makeApicFrame(artworkBuffer)
+    makeTextFrame('COMM', extra.comment),
+    packFrame('WXXX', permalink && encoder.encode(permalink), [0, 0]),
+    packFrame('APIC', artworkBuffer, pictureHeader)
   ].filter(Boolean);
 
   const totalFramesSize = frames.reduce((acc, f) => acc + f.length, 0);
@@ -137,3 +107,4 @@ function createId3v23Tag(title, artist, artworkBuffer, extra = {}) {
 
 window.createId3v23Tag = createId3v23Tag;
 window.stripSoundCloudShareLinks = stripSoundCloudShareLinks;
+window.getArtworkMimeType = getArtworkMimeType;

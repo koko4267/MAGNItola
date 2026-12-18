@@ -791,8 +791,15 @@ body {
   opacity: 0;
   margin: 0;
   padding: 0;
-  pointer-events: none;
-  z-index: 2;
+  cursor: pointer;
+  appearance: none;
+  touch-action: none;
+}
+
+.player-seek-input::-webkit-slider-thumb {
+  appearance: none;
+  width: 1px;
+  height: 100%;
 }
 
 .seek-time-row {
@@ -820,6 +827,9 @@ body {
 }
 
 .track-item-row {
+  position: absolute;
+  left: 6px;
+  right: 6px;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -954,11 +964,6 @@ body {
 }
 .queue-reason {
   grid-column: 1 / -1;
-}
-.track-item-row {
-  position: absolute;
-  left: 6px;
-  right: 6px;
 }
 
 .seek-bar-track-wrapper:focus-within {

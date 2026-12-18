@@ -3,80 +3,54 @@
 
 importScripts('../lame.min.js');
 
-self.onmessage = function (e) {
-  const data = e.data;
+function fillPcm(samples, offset, buffer) {
+  const count = Math.min(buffer.length, samples.length - offset);
+  for (let i = 0; i < count; i++) {
+    const sample = Math.max(-1, Math.min(1, samples[offset + i]));
+    buffer[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return count === buffer.length ? buffer : buffer.subarray(0, count);
+}
 
-  if (data.type === 'encode') {
-    try {
-      const { leftChannel, rightChannel, channels, sampleRate, bitrate } = data;
+function encode({ leftChannel, rightChannel, channels, sampleRate, bitrate }) {
+  const encoder = new lamejs.Mp3Encoder(channels, sampleRate, bitrate);
+  // Process eight MP3 frames per call, reusing the PCM buffers until the final partial block.
+  const left = new Int16Array(8 * 1152);
+  const right = channels === 2 ? new Int16Array(left.length) : null;
+  const chunks = [];
+  let lastProgress = Date.now();
 
-      if (typeof lamejs === 'undefined' || !lamejs.Mp3Encoder) {
-        throw new Error('libmp3lame not available in Web Worker');
-      }
+  for (let i = 0; i < leftChannel.length; i += left.length) {
+    const leftBlock = fillPcm(leftChannel, i, left);
+    const rightBlock = right ? fillPcm(rightChannel, i, right) : leftBlock;
+    // lamejs returns a fresh Int8Array for every call.
+    const chunk = encoder.encodeBuffer(leftBlock, rightBlock);
+    if (chunk.length) chunks.push(chunk);
 
-      const mp3encoder = new lamejs.Mp3Encoder(channels, sampleRate, bitrate || 192);
-      const numSamples = leftChannel.length;
-      const sampleBlockSize = 1152;
-      const mp3Chunks = [];
-      let lastProgressReport = Date.now();
-
-      for (let i = 0; i < numSamples; i += sampleBlockSize) {
-        const blockSize = Math.min(sampleBlockSize, numSamples - i);
-        const leftChunk = new Int16Array(blockSize);
-        const rightChunk = channels > 1 ? new Int16Array(blockSize) : leftChunk;
-
-        for (let j = 0; j < blockSize; j++) {
-          let sL = Math.max(-1, Math.min(1, leftChannel[i + j]));
-          leftChunk[j] = sL < 0 ? sL * 0x8000 : sL * 0x7fff;
-          if (channels > 1) {
-            let sR = Math.max(-1, Math.min(1, rightChannel[i + j]));
-            rightChunk[j] = sR < 0 ? sR * 0x8000 : sR * 0x7fff;
-          }
-        }
-
-        const mp3buf =
-          channels === 1 ? mp3encoder.encodeBuffer(leftChunk) : mp3encoder.encodeBuffer(leftChunk, rightChunk);
-
-        if (mp3buf && mp3buf.length > 0) {
-          mp3Chunks.push(new Uint8Array(mp3buf));
-        }
-
-        if (Date.now() - lastProgressReport > 50) {
-          self.postMessage({
-            type: 'progress',
-            percent: i / numSamples
-          });
-          lastProgressReport = Date.now();
-        }
-      }
-
-      const finalChunk = mp3encoder.flush();
-      if (finalChunk && finalChunk.length > 0) {
-        mp3Chunks.push(new Uint8Array(finalChunk));
-      }
-
-      let totalLen = 0;
-      for (const c of mp3Chunks) totalLen += c.length;
-      const result = new Uint8Array(totalLen);
-      let offset = 0;
-      for (const chunk of mp3Chunks) {
-        result.set(chunk, offset);
-        offset += chunk.length;
-      }
-
-      self.postMessage({ type: 'progress', percent: 1.0 });
-      self.postMessage(
-        {
-          type: 'done',
-          buffer: result
-        },
-        [result.buffer]
-      );
-    } catch (err) {
-      self.postMessage({
-        type: 'error',
-        error: err && err.message ? err.message : String(err)
-      });
+    const now = Date.now();
+    if (now - lastProgress > 50) {
+      self.postMessage({ type: 'progress', percent: i / leftChannel.length });
+      lastProgress = now;
     }
+  }
+
+  chunks.push(encoder.flush());
+  const result = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return result;
+}
+
+self.onmessage = ({ data }) => {
+  if (data.type !== 'encode') return;
+  try {
+    const buffer = encode(data);
+    self.postMessage({ type: 'progress', percent: 1 });
+    self.postMessage({ type: 'done', buffer }, [buffer.buffer]);
+  } catch (error) {
+    self.postMessage({ type: 'error', error: error.message || String(error) });
   }
 };

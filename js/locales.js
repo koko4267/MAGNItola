@@ -147,13 +147,11 @@ window.LOCALES = {
   }
 };
 
-let currentLang = localStorage.getItem('magnitola_lang') || 'en';
-if (!window.LOCALES[currentLang]) currentLang = 'en';
-let L = window.LOCALES[currentLang];
+const savedLang = localStorage.getItem('magnitola_lang');
+let L = Object.hasOwn(window.LOCALES, savedLang) ? window.LOCALES[savedLang] : window.LOCALES.en;
 
-function setLanguage(lang) {
-  if (!window.LOCALES[lang]) return;
-  currentLang = lang;
+function setLanguage(lang = savedLang) {
+  if (!Object.hasOwn(window.LOCALES, lang)) lang = 'en';
   localStorage.setItem('magnitola_lang', lang);
   L = window.LOCALES[lang];
   window.L = L;
@@ -181,51 +179,22 @@ function setLanguage(lang) {
   window.updatePlayerModes?.();
   window.updatePlaybackButton?.();
 
-  const langLabel = document.getElementById('langLabel');
-  const flagImg = document.getElementById('flagImg');
-  const lblUrlPrompt = document.getElementById('lblUrlPrompt');
-  const inputUrl = document.getElementById('inputUrl');
-  const lblCurrentStatus = document.getElementById('lblCurrentStatus');
-  const btnPaste = document.getElementById('btnPaste');
-  const btnStartDownload = document.getElementById('btnStartDownload');
-  const btnStopDownload = document.getElementById('btnStopDownload');
-  const btnBrowseFolder = document.getElementById('btnBrowseFolder');
-  const currentTrackTitle = document.getElementById('currentTrackTitle');
-  const quoteDisplay = document.getElementById('quoteDisplay');
-  const queueHeaderTitle = document.getElementById('queueHeaderTitle');
-  const playerLargeArtPlaceholderLabel = document.getElementById('playerLargeArtPlaceholderLabel');
-
-  if (langLabel) langLabel.textContent = lang.toUpperCase();
-  if (flagImg) flagImg.src = lang === 'ru' ? 'assets/images/ru.png' : 'assets/images/us.png';
-  if (lblUrlPrompt) lblUrlPrompt.textContent = L.urlPrompt;
-  if (inputUrl) inputUrl.placeholder = L.placeholder;
-  if (lblCurrentStatus) lblCurrentStatus.textContent = L.currentStatus;
-  if (btnPaste) btnPaste.textContent = L.paste;
-  if (btnStartDownload) btnStartDownload.textContent = L.startDownload;
-  if (btnStopDownload) btnStopDownload.textContent = L.stopDownload;
-  if (btnBrowseFolder) btnBrowseFolder.textContent = L.browse;
-  if (queueHeaderTitle) queueHeaderTitle.textContent = L.queueTitle;
-  if (playerLargeArtPlaceholderLabel) playerLargeArtPlaceholderLabel.textContent = L.noArtwork;
+  document.getElementById('langLabel').textContent = lang.toUpperCase();
+  document.getElementById('flagImg').src = lang === 'ru' ? 'assets/images/ru.png' : 'assets/images/us.png';
+  document.getElementById('lblUrlPrompt').textContent = L.urlPrompt;
+  document.getElementById('inputUrl').placeholder = L.placeholder;
+  document.getElementById('btnPaste').textContent = L.paste;
+  document.getElementById('btnStartDownload').textContent = L.startDownload;
+  document.getElementById('btnStopDownload').textContent = L.stopDownload;
+  document.getElementById('btnBrowseFolder').textContent = L.browse;
+  document.getElementById('queueHeaderTitle').textContent = L.queueTitle;
+  document.getElementById('playerLargeArtPlaceholderLabel').textContent = L.noArtwork;
 
   window.refreshQueueLanguage?.();
-
-  if (typeof window.updateSavePathDisplay === 'function') {
-    window.updateSavePathDisplay();
-  }
-
-  if (!window.isDownloading() && currentTrackTitle) {
-    currentTrackTitle.textContent = L.waitingInput;
-  }
-
+  window.updateSavePathDisplay?.();
   window.renderSummary?.();
-
-  if (typeof window.renderTrackList === 'function') {
-    window.renderTrackList();
-  }
-
-  if (quoteDisplay && quoteDisplay.style.display !== 'none' && typeof window.currentQuoteIndex !== 'undefined') {
-    quoteDisplay.textContent = `💬 «${L.quotes[window.currentQuoteIndex]}»`;
-  }
+  window.renderTrackList?.();
+  window.checkQuoteVisibility?.();
 }
 
 window.setLanguage = setLanguage;

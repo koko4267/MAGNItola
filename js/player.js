@@ -24,7 +24,6 @@ function updatePlayerModes() {
 let libraryTracks = [];
 let currentPlayingTrack = null;
 let isDraggingSeek = false;
-let isPointerDownOnSeek = false;
 
 let selectedFolder = '';
 let pendingScan = null;
@@ -155,7 +154,26 @@ function startPlayback() {
   });
 }
 
-// Track row element
+function showTrackCover(track, image, placeholder) {
+  function display(cover) {
+    image.style.display = cover ? 'block' : 'none';
+    placeholder.style.display = cover ? 'none' : '';
+    if (cover) image.src = cover;
+    else image.removeAttribute('src');
+  }
+
+  const cached = track.hasCover && getArtworkCache(track.filePath);
+  display(cached);
+  if (cached || !track.hasCover || !window.electronAPI?.readTrackCover) return;
+  loadCover(track.filePath)
+    .then((cover) => {
+      if (!cover || !image.isConnected) return;
+      if (image.id === 'playerLargeArtImg' && track !== currentPlayingTrack) return;
+      display(cover);
+    })
+    .catch(() => {});
+}
+
 function createTrackItemElement(tr, index, topPx) {
   const row = document.createElement('div');
   row.className = 'track-item-row';
@@ -170,7 +188,6 @@ function createTrackItemElement(tr, index, topPx) {
 
   const img = document.createElement('img');
   img.alt = '';
-  img.style.display = 'none';
 
   const icon = document.createElement('span');
   icon.className = 'track-item-icon';
@@ -179,26 +196,7 @@ function createTrackItemElement(tr, index, topPx) {
   artBox.appendChild(img);
   artBox.appendChild(icon);
 
-  // Lazy load cover
-  const cached = getArtworkCache(tr.filePath);
-  if (cached) {
-    img.src = cached;
-    img.style.display = 'block';
-    icon.style.display = 'none';
-  } else if (tr.hasCover) {
-    const api = window.electronAPI || null;
-    if (api?.readTrackCover) {
-      loadCover(tr.filePath)
-        .then((coverDataUrl) => {
-          if (coverDataUrl) {
-            img.src = coverDataUrl;
-            img.style.display = 'block';
-            icon.style.display = 'none';
-          }
-        })
-        .catch(() => {});
-    }
-  }
+  showTrackCover(tr, img, icon);
 
   const metaBox = document.createElement('div');
   metaBox.className = 'track-item-meta';
@@ -217,10 +215,7 @@ function createTrackItemElement(tr, index, topPx) {
   row.appendChild(artBox);
   row.appendChild(metaBox);
 
-  row.addEventListener('click', () => {
-    selectedIndex = index;
-    playTrack(tr);
-  });
+  row.addEventListener('click', () => playTrack(tr));
 
   return row;
 }
@@ -314,65 +309,27 @@ function playTrack(track, rememberPrevious = true) {
   }
   currentPlayingTrack = track;
 
-  const playerLargeArtContainer = document.getElementById('playerLargeArtContainer');
-  const playerLargeArtTitle = document.getElementById('playerLargeArtTitle');
-  const playerLargeArtArtist = document.getElementById('playerLargeArtArtist');
-  const playerLargeArtImg = document.getElementById('playerLargeArtImg');
-  const playerLargeArtPlaceholder = document.getElementById('playerLargeArtPlaceholder');
-  const playerSeekInput = document.getElementById('playerSeekInput');
-  const playerSeekFill = document.getElementById('playerSeekFill');
-  const playerCurrentTime = document.getElementById('playerCurrentTime');
-  const playerTotalTime = document.getElementById('playerTotalTime');
-
-  if (playerLargeArtContainer) playerLargeArtContainer.style.display = 'flex';
-  if (playerLargeArtTitle) playerLargeArtTitle.textContent = track.title;
-  if (playerLargeArtArtist) playerLargeArtArtist.textContent = track.artist;
-
-  const coverUrl = getArtworkCache(track.filePath);
-  if (coverUrl) {
-    if (playerLargeArtImg) {
-      playerLargeArtImg.src = coverUrl;
-      playerLargeArtImg.style.display = 'block';
-    }
-    if (playerLargeArtPlaceholder) playerLargeArtPlaceholder.style.display = 'none';
-  } else if (track.hasCover && window.electronAPI?.readTrackCover) {
-    if (playerLargeArtImg) playerLargeArtImg.style.display = 'none';
-    if (playerLargeArtPlaceholder) playerLargeArtPlaceholder.style.display = 'flex';
-
-    loadCover(track.filePath)
-      .then((dataUrl) => {
-        if (dataUrl) {
-          if (currentPlayingTrack && currentPlayingTrack.filePath === track.filePath) {
-            if (playerLargeArtImg) {
-              playerLargeArtImg.src = dataUrl;
-              playerLargeArtImg.style.display = 'block';
-            }
-            if (playerLargeArtPlaceholder) playerLargeArtPlaceholder.style.display = 'none';
-          }
-        }
-      })
-      .catch(() => {});
-  } else {
-    if (playerLargeArtImg) playerLargeArtImg.style.display = 'none';
-    if (playerLargeArtPlaceholder) playerLargeArtPlaceholder.style.display = 'flex';
-  }
+  document.getElementById('playerLargeArtContainer').style.display = 'flex';
+  document.getElementById('playerLargeArtTitle').textContent = track.title;
+  document.getElementById('playerLargeArtArtist').textContent = track.artist;
+  showTrackCover(
+    track,
+    document.getElementById('playerLargeArtImg'),
+    document.getElementById('playerLargeArtPlaceholder')
+  );
 
   window.electronAPI?.setPlayingTrack?.(track.filePath);
   audio.src = getMediaUrl(track.filePath);
+  isDraggingSeek = false;
+  updateDurationDisplay(track.duration);
+  updateSeekDisplay(0);
   startPlayback();
-  if (playerSeekInput) {
-    playerSeekInput.disabled = false;
-    if (track.duration && track.duration > 0) {
-      playerSeekInput.max = track.duration;
-    }
-  }
-  if (playerSeekFill) playerSeekFill.style.width = '0%';
-  if (playerCurrentTime) playerCurrentTime.textContent = '0:00';
-  if (playerTotalTime) {
-    playerTotalTime.textContent = track.duration && track.duration > 0 ? window.formatTime(track.duration) : '0:00';
-  }
 
-  revealTrack(libraryTracks.indexOf(track));
+  const index = libraryTracks.indexOf(track);
+  if (index >= 0) {
+    selectedIndex = index;
+    revealTrack(index);
+  }
   renderTrackList();
 }
 
@@ -433,46 +390,19 @@ function nextTrack(automatic = false) {
   playTrack(libraryTracks[nextIdx]);
 }
 
-function updateDurationDisplay() {
-  const playerSeekInput = document.getElementById('playerSeekInput');
-  const playerTotalTime = document.getElementById('playerTotalTime');
-  const dur = audio.duration;
-  if (dur && Number.isFinite(dur) && dur > 0) {
-    if (playerSeekInput) playerSeekInput.max = dur;
-    if (playerTotalTime) playerTotalTime.textContent = window.formatTime(dur);
-  }
+function updateDurationDisplay(duration) {
+  const seek = document.getElementById('playerSeekInput');
+  seek.disabled = !Number.isFinite(duration) || duration <= 0;
+  seek.max = seek.disabled ? 1 : duration;
+  document.getElementById('playerTotalTime').textContent = window.formatTime(duration);
 }
 
-function getSeekRatioFromEvent(e) {
-  const playerSeekWrapper = document.getElementById('playerSeekWrapper');
-  if (!playerSeekWrapper) return 0;
-  const rect = playerSeekWrapper.getBoundingClientRect();
-  if (rect.width <= 0) return 0;
-  return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-}
-
-function updatePointerSeekPosition(ratio, commit = false) {
-  const dur = audio.duration;
-  const validDur = dur && Number.isFinite(dur) && dur > 0 ? dur : currentPlayingTrack?.duration || 0;
-  if (commit && validDur <= 0) return;
-
-  const clampedRatio = Math.max(0, Math.min(1, ratio));
-  const playerSeekFill = document.getElementById('playerSeekFill');
-  if (playerSeekFill) playerSeekFill.style.width = `${clampedRatio * 100}%`;
-  if (validDur <= 0) return;
-  const targetSec = clampedRatio * validDur;
-  const playerSeekInput = document.getElementById('playerSeekInput');
-  const playerCurrentTime = document.getElementById('playerCurrentTime');
-  if (playerSeekInput) playerSeekInput.value = targetSec;
-  if (playerCurrentTime) playerCurrentTime.textContent = window.formatTime(targetSec);
-
-  if (commit) {
-    try {
-      audio.currentTime = targetSec;
-    } catch (err) {
-      console.warn('Seek error:', err);
-    }
-  }
+function updateSeekDisplay(seconds) {
+  const seek = document.getElementById('playerSeekInput');
+  seek.value = seconds;
+  const percent = seek.disabled ? 0 : Math.min(100, (seconds / seek.max) * 100);
+  document.getElementById('playerSeekFill').style.width = `${percent}%`;
+  document.getElementById('playerCurrentTime').textContent = window.formatTime(seconds);
 }
 
 function initPlayerListeners() {
@@ -480,7 +410,6 @@ function initPlayerListeners() {
   const btnPlayerPrev = document.getElementById('btnPlayerPrev');
   const btnPlayerNext = document.getElementById('btnPlayerNext');
   const playerTrackList = document.getElementById('playerTrackList');
-  const playerSeekWrapper = document.getElementById('playerSeekWrapper');
   const playerSeekInput = document.getElementById('playerSeekInput');
 
   if (btnPlayerPlay) btnPlayerPlay.addEventListener('click', togglePlay);
@@ -585,81 +514,23 @@ function initPlayerListeners() {
     nextTrack(true);
   });
 
-  audio.addEventListener('loadedmetadata', updateDurationDisplay);
-  audio.addEventListener('durationchange', updateDurationDisplay);
-  audio.addEventListener('canplay', updateDurationDisplay);
-
+  audio.addEventListener('durationchange', () => updateDurationDisplay(audio.duration));
   audio.addEventListener('timeupdate', () => {
-    if (!isDraggingSeek) {
-      const cur = audio.currentTime;
-      const dur = audio.duration;
-      const playerSeekFill = document.getElementById('playerSeekFill');
-      const playerCurrentTime = document.getElementById('playerCurrentTime');
-      const playerTotalTime = document.getElementById('playerTotalTime');
-
-      if (dur && Number.isFinite(dur) && dur > 0) {
-        if (playerSeekInput) {
-          playerSeekInput.max = dur;
-          playerSeekInput.value = cur;
-        }
-        const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
-        if (playerSeekFill) playerSeekFill.style.width = `${pct}%`;
-        if (playerCurrentTime) playerCurrentTime.textContent = window.formatTime(cur);
-        if (playerTotalTime) playerTotalTime.textContent = window.formatTime(dur);
-      } else if (playerCurrentTime) {
-        playerCurrentTime.textContent = window.formatTime(cur);
-      }
-    }
+    if (!isDraggingSeek) updateSeekDisplay(audio.currentTime);
   });
 
-  if (playerSeekWrapper) {
-    playerSeekWrapper.addEventListener('pointerdown', (e) => {
-      if (!playerSeekInput || playerSeekInput.disabled || !currentPlayingTrack) return;
-      isDraggingSeek = true;
-      isPointerDownOnSeek = true;
-      try {
-        playerSeekWrapper.setPointerCapture(e.pointerId);
-      } catch {}
-      const ratio = getSeekRatioFromEvent(e);
-      updatePointerSeekPosition(ratio);
-    });
-
-    playerSeekWrapper.addEventListener('pointermove', (e) => {
-      if (!isPointerDownOnSeek) return;
-      const ratio = getSeekRatioFromEvent(e);
-      updatePointerSeekPosition(ratio);
-    });
-
-    const finishSeekPointer = (e) => {
-      if (!isPointerDownOnSeek) return;
-      isPointerDownOnSeek = false;
+  // Let the range input handle pointer capture, touch and keyboard movement.
+  playerSeekInput.addEventListener('input', () => {
+    isDraggingSeek = true;
+    updateSeekDisplay(playerSeekInput.valueAsNumber);
+  });
+  playerSeekInput.addEventListener('change', () => {
+    isDraggingSeek = false;
+    if (!playerSeekInput.disabled) audio.currentTime = playerSeekInput.valueAsNumber;
+  });
+  for (const event of ['pointerup', 'pointercancel', 'blur']) {
+    playerSeekInput.addEventListener(event, () => {
       isDraggingSeek = false;
-      const ratio = getSeekRatioFromEvent(e);
-      updatePointerSeekPosition(ratio, true);
-    };
-
-    playerSeekWrapper.addEventListener('pointerup', finishSeekPointer);
-    playerSeekWrapper.addEventListener('pointercancel', finishSeekPointer);
-  }
-
-  if (playerSeekInput) {
-    playerSeekInput.addEventListener('input', (e) => {
-      isDraggingSeek = true;
-      const val = parseFloat(e.target.value);
-      const dur = audio.duration || 1;
-      const pct = (val / dur) * 100;
-      const playerSeekFill = document.getElementById('playerSeekFill');
-      const playerCurrentTime = document.getElementById('playerCurrentTime');
-      if (playerSeekFill) playerSeekFill.style.width = `${Math.min(100, Math.max(0, pct))}%`;
-      if (playerCurrentTime) playerCurrentTime.textContent = window.formatTime(val);
-    });
-
-    playerSeekInput.addEventListener('change', (e) => {
-      isDraggingSeek = false;
-      const val = parseFloat(e.target.value);
-      if (Number.isFinite(val) && audio.duration) {
-        audio.currentTime = val;
-      }
     });
   }
 }

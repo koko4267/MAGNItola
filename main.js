@@ -1,7 +1,7 @@
 const { app, BrowserWindow, shell, ipcMain, dialog, protocol, session, clipboard, net } = require('electron');
 const path = require('path');
 const os = require('os');
-const { scanLibrary, readTrackCover } = require('./library.cjs');
+const { scanLibrary, readTrackCover, AUDIO_MIMES } = require('./library.cjs');
 const { isSoundCloudApiUrl } = require('./js/soundcloud-origin.js');
 const { checkTrackFile, saveTrackFile } = require('./track-files.cjs');
 const fs = require('fs');
@@ -52,20 +52,6 @@ app.on('will-quit', () => {
 
 const MEDIA_SCHEME = 'media';
 const IN_MEMORY_PARTITION = 'in-memory';
-
-const ALLOWED_MEDIA_MIMES = {
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.ogg': 'audio/ogg',
-  '.flac': 'audio/flac',
-  '.m4a': 'audio/mp4',
-  '.aac': 'audio/aac',
-  '.opus': 'audio/opus',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp'
-};
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -158,7 +144,7 @@ async function handleMediaRequest(requestUrl, rangeHeader) {
     if (!resolvedPath) return new Response('Forbidden file', { status: 403 });
 
     const ext = path.extname(filePath).toLowerCase();
-    const mimeType = ALLOWED_MEDIA_MIMES[ext];
+    const mimeType = AUDIO_MIMES[ext];
     if (!mimeType) {
       return new Response('Forbidden file type', { status: 403 });
     }
@@ -169,68 +155,32 @@ async function handleMediaRequest(requestUrl, rangeHeader) {
     }
 
     const fileSize = stat.size;
-
+    const headers = {
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(fileSize),
+      'Content-Type': mimeType
+    };
+    let range;
     if (rangeHeader) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
-      if (!match) {
+      const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+      if (!match || (!match[1] && !match[2])) {
         return new Response('Malformed Range header', { status: 400 });
       }
 
-      let start;
-      let end;
-
-      if (match[1] === '' && match[2] !== '') {
-        const suffix = parseInt(match[2], 10);
-        start = Math.max(0, fileSize - suffix);
-        end = fileSize - 1;
-      } else if (match[1] !== '' && match[2] === '') {
-        start = parseInt(match[1], 10);
-        end = fileSize - 1;
-      } else if (match[1] !== '' && match[2] !== '') {
-        start = parseInt(match[1], 10);
-        end = parseInt(match[2], 10);
-      } else {
-        return new Response('Malformed Range header', { status: 400 });
-      }
-
-      if (start >= fileSize || end < start || start < 0) {
+      const start = match[1] ? Number(match[1]) : Math.max(0, fileSize - Number(match[2]));
+      const end = match[1] && match[2] ? Math.min(Number(match[2]), fileSize - 1) : fileSize - 1;
+      if (start > end) {
         return new Response('Range Not Satisfiable', {
           status: 416,
-          headers: {
-            'Content-Range': `bytes */${fileSize}`
-          }
+          headers: { 'Content-Range': `bytes */${fileSize}` }
         });
       }
-
-      end = Math.min(end, fileSize - 1);
-      const chunkSize = end - start + 1;
-
-      const fileStream = fs.createReadStream(resolvedPath, { start, end });
-      const webStream = Readable.toWeb(fileStream);
-
-      return new Response(webStream, {
-        status: 206,
-        statusText: 'Partial Content',
-        headers: {
-          'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-          'Accept-Ranges': 'bytes',
-          'Content-Length': String(chunkSize),
-          'Content-Type': mimeType
-        }
-      });
-    } else {
-      const fileStream = fs.createReadStream(resolvedPath);
-      const webStream = Readable.toWeb(fileStream);
-
-      return new Response(webStream, {
-        status: 200,
-        headers: {
-          'Accept-Ranges': 'bytes',
-          'Content-Length': String(fileSize),
-          'Content-Type': mimeType
-        }
-      });
+      range = { start, end };
+      headers['Content-Range'] = `bytes ${start}-${end}/${fileSize}`;
+      headers['Content-Length'] = String(end - start + 1);
     }
+    const stream = fs.createReadStream(resolvedPath, range);
+    return new Response(Readable.toWeb(stream), { status: range ? 206 : 200, headers });
   } catch (err) {
     if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return new Response('File not found', { status: 404 });
     console.error('[mediaProtocol]', err);
@@ -253,39 +203,27 @@ function configureAppSession() {
     callback({ cancel: hasApiParameters && !isSoundCloudApiUrl(endpoint) });
   });
 
-  appSession.webRequest.onBeforeSendHeaders(
-    {
-      urls: [
-        'https://*.soundcloud.com/*',
-        'https://soundcloud.com/*',
-        'https://*.sndcdn.com/*',
-        'https://*.soundcloud.cloud/*'
-      ]
-    },
-    (details, callback) => {
-      details.requestHeaders['Origin'] = 'https://soundcloud.com';
-      details.requestHeaders['Referer'] = 'https://soundcloud.com/';
-      callback({ requestHeaders: details.requestHeaders });
-    }
-  );
+  const soundCloudFilter = {
+    urls: [
+      'https://*.soundcloud.com/*',
+      'https://soundcloud.com/*',
+      'https://*.sndcdn.com/*',
+      'https://*.soundcloud.cloud/*'
+    ]
+  };
+  appSession.webRequest.onBeforeSendHeaders(soundCloudFilter, (details, callback) => {
+    details.requestHeaders['Origin'] = 'https://soundcloud.com';
+    details.requestHeaders['Referer'] = 'https://soundcloud.com/';
+    callback({ requestHeaders: details.requestHeaders });
+  });
 
-  appSession.webRequest.onHeadersReceived(
-    {
-      urls: [
-        'https://*.soundcloud.com/*',
-        'https://soundcloud.com/*',
-        'https://*.sndcdn.com/*',
-        'https://*.soundcloud.cloud/*'
-      ]
-    },
-    (details, callback) => {
-      const responseHeaders = { ...details.responseHeaders };
-      responseHeaders['access-control-allow-origin'] = ['*'];
-      responseHeaders['access-control-allow-methods'] = ['GET, OPTIONS'];
-      responseHeaders['access-control-allow-headers'] = ['*'];
-      callback({ responseHeaders });
-    }
-  );
+  appSession.webRequest.onHeadersReceived(soundCloudFilter, (details, callback) => {
+    const responseHeaders = { ...details.responseHeaders };
+    responseHeaders['access-control-allow-origin'] = ['*'];
+    responseHeaders['access-control-allow-methods'] = ['GET, OPTIONS'];
+    responseHeaders['access-control-allow-headers'] = ['*'];
+    callback({ responseHeaders });
+  });
 }
 
 async function findSoundCloudClientId(signal) {

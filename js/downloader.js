@@ -20,24 +20,21 @@ function getQueueStatuses() {
 
 const QUEUE_GROUP_SIZE = 64;
 
-function renderDownloadQueue() {
-  const queueList = document.getElementById('queueListContainer');
-  const queueCounter = document.getElementById('queueHeaderCount');
-  if (!queueList) return;
-
+function renderDownloadQueue(tracks) {
+  // Retain only the fields needed to redraw the queue after the job finishes.
+  downloadQueue = tracks.map(({ title, user }) => ({ title, artist: user?.username, status: 'wait', reason: '' }));
+  completedCount = 0;
   const total = downloadQueue.length;
-  if (queueCounter) {
-    queueCounter.textContent = `${completedCount}/${total}`;
-  }
-
+  const queueList = document.getElementById('queueListContainer');
+  document.getElementById('queueHeaderCount').textContent = `0/${total}`;
   queueList.replaceChildren();
   if (!total) return;
   const fragment = document.createDocumentFragment();
-  const statuses = getQueueStatuses();
+  const waiting = getQueueStatuses().wait;
   let group = fragment;
 
   for (let i = 0; i < total; i++) {
-    const { track, status, reason } = downloadQueue[i];
+    const { title, artist } = downloadQueue[i];
     if (total > 2 * QUEUE_GROUP_SIZE && i % QUEUE_GROUP_SIZE === 0) {
       group = document.createElement('div');
       group.className = 'queue-row-group';
@@ -50,39 +47,23 @@ function renderDownloadQueue() {
     row.id = `queueItem-${i}`;
 
     const statusBadge = document.createElement('span');
-    statusBadge.className = `queue-item-status queue-status-${status}`;
-    const statusInfo = statuses[status] || statuses.wait;
-    statusBadge.textContent = statusInfo.text;
-    if (statusInfo.title) {
-      statusBadge.title = statusInfo.title;
-    }
+    statusBadge.className = 'queue-item-status queue-status-wait';
+    statusBadge.textContent = waiting.text;
 
     const titleEl = document.createElement('span');
     titleEl.className = 'queue-item-title';
-    titleEl.textContent = track.title || window.L?.untitled || 'Untitled';
+    titleEl.textContent = title || window.L?.untitled || 'Untitled';
 
     const artistEl = document.createElement('span');
     artistEl.className = 'queue-item-artist';
-    artistEl.textContent = track.user?.username || window.L?.defaultArtist || 'MAGNItola';
+    artistEl.textContent = artist || window.L?.defaultArtist || 'MAGNItola';
 
     row.appendChild(statusBadge);
     row.appendChild(titleEl);
     row.appendChild(artistEl);
-    if (status === 'fail') {
-      renderReason(row, status, reason);
-      updateGroupErrors(group, 1);
-    }
     group.appendChild(row);
   }
-
   queueList.appendChild(fragment);
-
-  // Auto scroll to active/downloading item
-  const activeIdx = downloadQueue.findIndex(({ status }) => status === 'down');
-  if (activeIdx !== -1) {
-    const activeRow = document.getElementById(`queueItem-${activeIdx}`);
-    if (activeRow) activeRow.scrollIntoView({ block: 'nearest' });
-  }
 }
 
 function updateGroupErrors(group, delta) {
@@ -95,14 +76,14 @@ function refreshQueueLanguage() {
   const statuses = getQueueStatuses();
   let activeRow;
   for (let i = 0; i < downloadQueue.length; i++) {
-    const { track, status, reason } = downloadQueue[i];
+    const { title, artist, status, reason } = downloadQueue[i];
     const row = document.getElementById(`queueItem-${i}`);
     const badge = row.firstElementChild;
     const info = statuses[status];
     badge.firstChild.data = info.text;
     if (info.title) badge.title = info.title;
-    if (!track.title) row.children[1].textContent = window.L.untitled;
-    if (!track.user?.username) row.children[2].textContent = window.L.defaultArtist;
+    if (!title) row.children[1].textContent = window.L.untitled;
+    if (!artist) row.children[2].textContent = window.L.defaultArtist;
     if (status === 'fail') renderReason(row, status, reason);
     if (status === 'down') activeRow = row;
   }
@@ -139,32 +120,22 @@ function updateQueueItemStatus(index, status, reason = '') {
 }
 
 function setDownloadProgress(pct) {
-  const trackProgressFill = document.getElementById('trackProgressFill');
-  const trackProgressText = document.getElementById('trackProgressText');
-  const progressTrackElement = document.querySelector('.progress-track');
-  if (!trackProgressFill || !trackProgressText) return;
-
   const clamped = Math.max(0, Math.min(100, pct));
-  trackProgressText.textContent = `${Math.round(clamped)}%`;
-
-  if (clamped <= 0) {
-    trackProgressFill.style.width = '0px';
-    return;
-  }
-  if (clamped >= 100) {
-    trackProgressFill.style.width = '100%';
-    return;
-  }
-
-  const trackWidth = progressTrackElement ? progressTrackElement.clientWidth : 0;
-  const step = 9;
-  if (trackWidth > step) {
-    const totalCells = Math.floor(trackWidth / step);
-    const filledCells = Math.max(1, Math.floor((clamped / 100) * totalCells));
-    trackProgressFill.style.width = `${filledCells * step}px`;
+  const fill = document.getElementById('trackProgressFill');
+  // Match the 7px bar and 2px divider in .progress-fill.
+  const cellWidth = 9;
+  const trackWidth = document.querySelector('.progress-track')?.clientWidth || 0;
+  if (clamped > 0 && clamped < 100 && trackWidth > cellWidth) {
+    const cells = Math.floor(trackWidth / cellWidth);
+    const filled = Math.max(1, Math.floor((clamped / 100) * cells));
+    fill.style.width = `${filled * cellWidth}px`;
   } else {
-    trackProgressFill.style.width = `${clamped}%`;
+    fill.style.width = `${clamped}%`;
   }
+
+  const label = `${Math.round(clamped)}%`;
+  const text = document.getElementById('trackProgressText');
+  if (text.textContent !== label) text.textContent = label;
 }
 
 function renderReason(row, status, reasonText) {
@@ -178,20 +149,34 @@ function renderReason(row, status, reasonText) {
 
 function showInputError(message) {
   inputError = message;
-  message = window.L[message] || message;
+  if (Object.hasOwn(window.L, message)) message = window.L[message];
   document.getElementById('inputError').textContent = message;
   document.getElementById('inputUrl').setAttribute('aria-invalid', String(Boolean(message)));
 }
 
+function showTrackNumber(number) {
+  document.getElementById('downloadCounterStats').textContent =
+    `${window.L.trackPrefix} ${number} ${window.L.fromWord} ${downloadQueue.length}`;
+}
+
 function renderSummary() {
   showInputError(inputError);
-  if (stage && activeJob) document.getElementById('lblCurrentStatus').textContent = window.L[stage];
-  if (!outcome) return;
-  const counts = { done: 0, skip: 0, fail: 0, drm: 0, wait: 0, down: 0 };
-  for (const { status } of downloadQueue) counts[status]++;
-  document.getElementById('currentTrackTitle').textContent = window.L[outcome];
+  const title = document.getElementById('currentTrackTitle');
+  document.getElementById('lblCurrentStatus').textContent = window.L[stage || 'currentStatus'];
+  if (activeJob && downloadQueue.length) {
+    showTrackNumber(Math.min(completedCount + 1, downloadQueue.length));
+    return;
+  }
+  title.textContent = window.L[outcome || stage || 'waitingInput'];
+  document.getElementById('currentTrackArtist').textContent = window.L.defaultArtist;
   document.getElementById('downloadSizeStats').textContent = '';
   document.getElementById('downloadSpeedStats').textContent = '';
+  if (!outcome) {
+    document.getElementById('downloadCounterStats').textContent = '';
+    return;
+  }
+  const counts = { done: 0, skip: 0, fail: 0, drm: 0, wait: 0, down: 0 };
+  for (const { status } of downloadQueue) counts[status]++;
   document.getElementById('downloadCounterStats').textContent = [
     window.L.saved + ' ' + counts.done,
     window.L.alreadyExists + ' ' + counts.skip,
@@ -247,70 +232,49 @@ async function startDownloadFlow() {
   const inputUrl = document.getElementById('inputUrl');
   const btnStartDownload = document.getElementById('btnStartDownload');
   const btnStopDownload = document.getElementById('btnStopDownload');
-  const currentTrackTitle = document.getElementById('currentTrackTitle');
-  const currentTrackArtist = document.getElementById('currentTrackArtist');
-  const lblCurrentStatus = document.getElementById('lblCurrentStatus');
-  const downloadCounterStats = document.getElementById('downloadCounterStats');
 
   const downloadFolder = localStorage.getItem('magnitola_save_folder') || '';
-  const rawUrl = inputUrl ? inputUrl.value.trim() : '';
+  const rawUrl = inputUrl.value.trim();
   if (!rawUrl) {
     showInputError('emptyUrlError');
     inputUrl.focus();
     return;
   }
 
-  const controller = new AbortController();
-  activeJob = controller;
-  const { signal } = controller;
+  activeJob = new AbortController();
+  const { signal } = activeJob;
   outcome = null;
   stage = 'resolvingUrl';
-  completedCount = 0;
-  downloadQueue = [];
-  renderDownloadQueue();
-  showInputError('');
+  inputError = '';
+  renderDownloadQueue([]);
+  renderSummary();
   setDownloadProgress(0);
-  if (btnStartDownload) btnStartDownload.disabled = true;
-  if (btnStopDownload) btnStopDownload.disabled = false;
-
-  if (typeof window.startQuoteRotation === 'function') {
-    window.startQuoteRotation();
-  }
-
-  if (currentTrackTitle) currentTrackTitle.textContent = window.L.resolvingUrl;
-  if (currentTrackArtist) currentTrackArtist.textContent = 'MAGNItola';
+  btnStartDownload.disabled = true;
+  btnStopDownload.disabled = false;
+  window.startQuoteRotation?.();
 
   try {
     const result = await window.resolveSoundCloudUrl(rawUrl, signal);
     signal.throwIfAborted();
-    const queue = result ? result.tracks : [];
-    const subFolder = result ? result.subFolder : null;
-
-    if (!queue || queue.length === 0) {
+    const queue = result?.tracks;
+    if (!queue?.length) {
       showInputError('noTracksFound');
       outcome = 'failed';
       return;
     }
 
-    downloadQueue = queue.map((track) => ({ track, status: 'wait', reason: '' }));
-    renderDownloadQueue();
-
-    const api = window.electronAPI || null;
-    const targetDir = downloadFolder || (api?.getDefaultDownloadsFolder ? await api.getDefaultDownloadsFolder() : null);
-
+    renderDownloadQueue(queue);
+    const targetDir = downloadFolder || (await window.electronAPI?.getDefaultDownloadsFolder?.());
     const total = queue.length;
-
     for (let i = 0; i < total; i++) {
       signal.throwIfAborted();
-      if (downloadCounterStats) {
-        downloadCounterStats.textContent = `${window.L.trackPrefix} ${i + 1} ${window.L.fromWord} ${total}`;
-      }
+      showTrackNumber(i + 1);
       try {
         await window.downloadTrack(
           queue[i],
           i + 1,
           total,
-          subFolder,
+          result.subFolder,
           { title: result.title },
           targetDir,
           signal,
@@ -336,11 +300,10 @@ async function startDownloadFlow() {
     activeJob = null;
     setDownloadArtwork(null);
     renderSummary();
-    if (btnStartDownload) btnStartDownload.disabled = false;
-    if (btnStopDownload) btnStopDownload.disabled = true;
-    if (lblCurrentStatus) lblCurrentStatus.textContent = window.L.currentStatus;
-    if (typeof window.stopQuoteRotation === 'function') window.stopQuoteRotation();
-    if (typeof window.checkQuoteVisibility === 'function') window.checkQuoteVisibility();
+    btnStartDownload.disabled = false;
+    btnStopDownload.disabled = true;
+    window.stopQuoteRotation?.();
+    window.checkQuoteVisibility?.();
   }
 }
 

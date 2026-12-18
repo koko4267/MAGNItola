@@ -46,13 +46,10 @@ async function measure() {
         };
         const results = [];
         for (let run = 0; run < 6; run++) {
-          downloadQueue = [];
-          completedCount = 0;
-          renderDownloadQueue();
+          renderDownloadQueue([]);
           setLanguage('en');
           void list.scrollHeight;
-          downloadQueue = resolved.tracks.map(track => ({track, status: 'wait', reason: ''}));
-          const initial = await elapsed(renderDownloadQueue);
+          const initial = await elapsed(() => renderDownloadQueue(resolved.tracks));
           updateQueueItemStatus(1, 'fail', 'hlsByteRangeUnsupported');
           updateQueueItemStatus(2, 'down');
           void list.scrollHeight;

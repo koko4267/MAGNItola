@@ -40,20 +40,11 @@ function checkQuoteVisibility() {
 
 function startQuoteRotation() {
   stopQuoteRotation();
-  const quoteDisplay = document.getElementById('quoteDisplay');
-  if (!quoteDisplay) return;
-
-  quoteDisplay.style.display = 'block';
-  const quoteList = window.L?.quotes || [];
-  const q = quoteList[window.currentQuoteIndex] || 'God invented computers';
-  quoteDisplay.textContent = `💬 «${q}»`;
-
+  checkQuoteVisibility();
   quoteInterval = setInterval(() => {
-    const list = window.L?.quotes || [];
-    if (list.length > 0) {
-      window.currentQuoteIndex = (window.currentQuoteIndex + 1) % list.length;
-      quoteDisplay.textContent = `💬 «${list[window.currentQuoteIndex]}»`;
-    }
+    const count = window.L.quotes?.length;
+    if (count) window.currentQuoteIndex = (window.currentQuoteIndex + 1) % count;
+    checkQuoteVisibility();
   }, window.APP_CONFIG?.QUOTE_ROTATION_INTERVAL_MS || 2000);
 }
 
@@ -69,122 +60,67 @@ window.checkQuoteVisibility = checkQuoteVisibility;
 window.startQuoteRotation = startQuoteRotation;
 window.stopQuoteRotation = stopQuoteRotation;
 
-window.addEventListener('DOMContentLoaded', async () => {
-  const api = window.electronAPI || null;
-
-  if (typeof window.initPlayerListeners === 'function') {
-    window.initPlayerListeners();
-  }
-  if (typeof window.setLanguage === 'function') {
-    const savedLang = localStorage.getItem('magnitola_lang') || 'en';
-    window.setLanguage(savedLang);
-  }
-
-  // Initialize download folder and scan library asynchronously
-  const downloadFolder = localStorage.getItem('magnitola_save_folder') || '';
-  if (!downloadFolder && api?.getDefaultDownloadsFolder) {
-    api
-      .getDefaultDownloadsFolder()
-      .then((defPath) => {
-        if (!defPath) return;
-        defaultDownloadFolder = defPath;
-        if (!localStorage.getItem('magnitola_save_folder')) {
-          updateSavePathDisplay();
-          if (typeof window.scanAndLoadLibrary === 'function') {
-            window.scanAndLoadLibrary(defPath);
-          }
-        }
-      })
-      .catch(() => {});
-  } else if (downloadFolder) {
-    updateSavePathDisplay();
-    if (typeof window.scanAndLoadLibrary === 'function') {
-      window.scanAndLoadLibrary(downloadFolder);
-    }
-  }
-
-  checkQuoteVisibility();
-
-  // Language toggle
-  const btnToggleLang = document.getElementById('btnToggleLang');
-  if (btnToggleLang) {
-    btnToggleLang.addEventListener('click', () => {
-      const cur = localStorage.getItem('magnitola_lang') || 'en';
-      if (typeof window.setLanguage === 'function') {
-        window.setLanguage(cur === 'ru' ? 'en' : 'ru');
-      }
-    });
-  }
-
-  // Browse folder
-  const btnBrowseFolder = document.getElementById('btnBrowseFolder');
-  if (btnBrowseFolder) {
-    btnBrowseFolder.addEventListener('click', async () => {
-      if (!api?.selectFolder) return;
-      try {
-        const selected = await api.selectFolder();
-        if (selected) {
-          localStorage.setItem('magnitola_save_folder', selected);
-          updateSavePathDisplay();
-          if (typeof window.scanAndLoadLibrary === 'function') {
-            window.scanAndLoadLibrary(selected);
-          }
-        }
-      } catch (err) {
-        console.error('Folder picker error:', err);
-      }
-    });
-  }
-
-  // Paste button
-  const btnPaste = document.getElementById('btnPaste');
+window.addEventListener('DOMContentLoaded', () => {
+  const api = window.electronAPI;
   const inputUrl = document.getElementById('inputUrl');
-  if (btnPaste && inputUrl) {
-    btnPaste.addEventListener('click', async () => {
-      try {
-        const text = api?.readClipboard ? await api.readClipboard() : '';
-        if (text) {
-          inputUrl.value = text;
-          window.showInputError('');
-          checkQuoteVisibility();
-        }
-      } catch {
-        inputUrl.focus();
+  const stopButton = document.getElementById('btnStopDownload');
+
+  window.initPlayerListeners?.();
+  window.setLanguage?.();
+  const savedFolder = localStorage.getItem('magnitola_save_folder');
+  if (savedFolder) {
+    window.scanAndLoadLibrary(savedFolder);
+  } else {
+    api
+      ?.getDefaultDownloadsFolder()
+      .then((folder) => {
+        if (!folder || localStorage.getItem('magnitola_save_folder')) return;
+        defaultDownloadFolder = folder;
+        updateSavePathDisplay();
+        window.scanAndLoadLibrary(folder);
+      })
+      .catch((error) => console.warn('Default download folder unavailable:', error));
+  }
+
+  document.getElementById('btnToggleLang').addEventListener('click', () => {
+    window.setLanguage(document.documentElement.lang === 'ru' ? 'en' : 'ru');
+  });
+
+  document.getElementById('btnBrowseFolder').addEventListener('click', async () => {
+    try {
+      const selected = await api?.selectFolder();
+      if (!selected) return;
+      localStorage.setItem('magnitola_save_folder', selected);
+      updateSavePathDisplay();
+      window.scanAndLoadLibrary(selected);
+    } catch (error) {
+      console.error('Folder picker error:', error);
+    }
+  });
+
+  function onUrlInput() {
+    window.showInputError('');
+    checkQuoteVisibility();
+  }
+  document.getElementById('btnPaste').addEventListener('click', async () => {
+    try {
+      const text = await api?.readClipboard();
+      if (text) {
+        inputUrl.value = text;
+        onUrlInput();
       }
-    });
-  }
+    } catch {
+      inputUrl.focus();
+    }
+  });
 
-  if (inputUrl) {
-    inputUrl.addEventListener('input', () => {
-      window.showInputError('');
-      checkQuoteVisibility();
-    });
-
-    inputUrl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        if (typeof window.startDownloadFlow === 'function') {
-          window.startDownloadFlow();
-        }
-      }
-    });
-  }
-
-  // Start & Stop download buttons
-  const btnStartDownload = document.getElementById('btnStartDownload');
-  const btnStopDownload = document.getElementById('btnStopDownload');
-
-  if (btnStartDownload) {
-    btnStartDownload.addEventListener('click', () => {
-      if (typeof window.startDownloadFlow === 'function') {
-        window.startDownloadFlow();
-      }
-    });
-  }
-
-  if (btnStopDownload) {
-    btnStopDownload.addEventListener('click', () => {
-      window.stopDownload();
-      btnStopDownload.disabled = true;
-    });
-  }
+  inputUrl.addEventListener('input', onUrlInput);
+  inputUrl.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) window.startDownloadFlow();
+  });
+  document.getElementById('btnStartDownload').addEventListener('click', window.startDownloadFlow);
+  stopButton.addEventListener('click', () => {
+    window.stopDownload();
+    stopButton.disabled = true;
+  });
 });

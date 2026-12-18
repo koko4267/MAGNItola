@@ -4,7 +4,7 @@ MAGNItola is a Windows x64 desktop app for downloading SoundCloud tracks, playli
 
 ## Commands
 
-Run these commands from the repository root. Use Node.js 24 for local checks to match `.github/workflows/check.yml`. The commands below invoke `npm.cmd` directly in PowerShell.
+Run these commands from the repository root. Use Node.js 24 for local checks to match `.github/workflows/build.yml`. The commands below invoke `npm.cmd` directly in PowerShell.
 
 | Task | Command |
 | --- | --- |
